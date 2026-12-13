@@ -8,29 +8,33 @@ if (-not (Test-Path $luau) -or -not (Test-Path $compiler) -or -not (Test-Path $a
 }
 Push-Location $root
 try {
-    cargo test --quiet
+    cargo test --locked --quiet
     if ($LASTEXITCODE -ne 0) { throw 'Rust tests failed' }
-    foreach ($file in Get-ChildItem tests/fixtures/*.luau) {
-    foreach ($mode in 'source','vm') {
-    $source = $file.FullName
-    $output = "target/$($file.BaseName).$mode.luau"
-    Write-Output "$source ($mode)"
-    $flags = @()
-    if ($mode -eq 'vm') { $flags = @('--vm','--compiler',$compiler) }
-    cargo run --locked --quiet -- $source $output --seed 123456 @flags
-    if ($LASTEXITCODE -ne 0) { throw 'Obfuscation failed' }
-    & $compiler --null $output | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw 'Generated Luau failed to compile' }
-    & $analyzer $output
-    if ($LASTEXITCODE -ne 0) { throw 'Generated Luau failed type analysis' }
-    $expected = & $luau $source
-    if ($LASTEXITCODE -ne 0) { throw 'Source Luau failed to run' }
-    $actual = & $luau $output
-    if ($LASTEXITCODE -ne 0) { throw 'Generated Luau failed to run' }
-    if (($expected -join "`n") -cne ($actual -join "`n")) {
-        throw "Runtime mismatch. Expected: $expected. Actual: $actual"
-    }
-    }
+    cargo build --locked --release
+    if ($LASTEXITCODE -ne 0) { throw 'Release build failed' }
+    $files = @(Get-ChildItem tests/fixtures/*.luau)
+    if (!$files.Count) { throw 'No test fixtures found' }
+    foreach ($file in $files) {
+        $source = $file.FullName
+        $expected = & $luau $source
+        if ($LASTEXITCODE -ne 0) { throw "Source failed to run $source" }
+        foreach ($mode in 'source','vm') {
+            $output = "target/$($file.BaseName).$mode.luau"
+            Write-Output "$source ($mode)"
+            $flags = @()
+            if ($mode -eq 'vm') { $flags = @('--vm','--compiler',$compiler) }
+            & ./target/release/luau_obfuscator.exe $source $output --seed 123456 @flags
+            if ($LASTEXITCODE -ne 0) { throw 'Obfuscation failed' }
+            & $compiler --null $output | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw 'Generated Luau failed to compile' }
+            & $analyzer $output
+            if ($LASTEXITCODE -ne 0) { throw 'Generated Luau failed type analysis' }
+            $actual = & $luau $output
+            if ($LASTEXITCODE -ne 0) { throw 'Generated Luau failed to run' }
+            if (($expected -join "`n") -cne ($actual -join "`n")) {
+                throw "Runtime mismatch. Expected $expected. Actual $actual"
+            }
+        }
     }
     Write-Output 'Rust tests, Luau compilation, type analysis, and runtime comparison passed.'
 } finally { Pop-Location }

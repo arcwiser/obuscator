@@ -10,8 +10,8 @@ cargo build --locked --release
 Use a separate output path. For VM mode, extract the [Luau 0.750 Windows tools](https://github.com/luau-lang/luau/releases/tag/0.750) into tools/luau or pass --compiler with the path to luau-compile. Run from the project root.
 
 - With --vm the tool translates compiler output into register instructions and embeds a Luau interpreter. This experimental mode supports branches, arithmetic, tables, closures, loops, varargs and multiple returns.
-- Without --vm it rewrites runtime string literals with a cached decoder and keeps source structure and types. This mode needs no external compiler.
-- Use --seed with an unsigned decimal integer for reproducible builds. The masks are reversible. Keep private data on the server.
+- Without --vm it rewrites runtime string literals with a shared table decoded at startup and keeps source structure and types. This mode needs no external compiler.
+- Use --seed with an unsigned decimal integer for reproducible builds. The default seed varies between runs. The masks are reversible. Keep private data on the server.
 
 ## Continuous builds
 
