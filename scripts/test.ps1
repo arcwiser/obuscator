@@ -23,7 +23,7 @@ try {
             $output = "target/$($file.BaseName).$mode.luau"
             Write-Output "$source ($mode)"
             $flags = @()
-            if ($mode -eq 'vm') { $flags = @('--vm','--compiler',$compiler) }
+            if ($mode -eq 'source') { $flags = @('--source') }
             if ($mode -like 'O?') { $flags = @('--vm','--compiler',$compiler,"-$mode") }
             & ./target/release/luau_obfuscator.exe $source $output --seed 123456 @flags
             if ($LASTEXITCODE -ne 0) { throw 'Obfuscation failed' }

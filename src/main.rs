@@ -237,9 +237,36 @@ end
     Ok(output)
 }
 
+fn bundled_compiler() -> Result<std::path::PathBuf, String> {
+    let exe = env::current_exe().map_err(|e| e.to_string())?;
+    let name = if cfg!(windows) {
+        "luau-compile.exe"
+    } else {
+        "luau-compile"
+    };
+    let dir = exe.parent().ok_or("cannot locate executable directory")?;
+    let adjacent = dir.join(name);
+    if adjacent.is_file() {
+        return Ok(adjacent);
+    }
+    // A Cargo build in this checkout can use the project's installed tools.
+    if let Some(target) = dir.parent()
+        && target.ends_with("target")
+        && let Some(root) = target.parent()
+    {
+        let local = root.join("tools/luau").join(name);
+        if local.is_file() {
+            return Ok(local);
+        }
+    }
+    Err(format!(
+        "Luau 0.750 compiler missing. Extract {name} next to the executable or use --compiler PATH."
+    ))
+}
+
 fn run() -> Result<(), String> {
     let mut args = env::args().skip(1);
-    const HELP: &str = "usage: luau_obfuscator <input.luau> <output.luau> [--vm [-O0|-O1|-O2] [--debug-names]] [--compiler PATH] [--seed U64]";
+    const HELP: &str = "usage: luau_obfuscator <input.luau> <output.luau> [--vm | --source] [-O0|-O1|-O2] [--debug-names] [--compiler PATH] [--seed U64]\nDefault: whole-program VM. --source rewrites string literals only.";
     let input = args.next().ok_or(HELP)?;
     if matches!(input.as_str(), "-h" | "--help") {
         println!("{HELP}");
@@ -248,10 +275,10 @@ fn run() -> Result<(), String> {
     let output = args.next().ok_or("missing output path")?;
     use std::hash::{BuildHasher, RandomState};
     let mut seed = RandomState::new().hash_one(&input);
-    let mut vm_mode = false;
+    let mut mode = None;
     let mut optimization = None;
     let mut debug_names = false;
-    let mut compiler = "tools/luau/luau-compile.exe".to_string();
+    let mut compiler = None;
     while let Some(option) = args.next() {
         match option.as_str() {
             "--seed" => {
@@ -263,8 +290,17 @@ fn run() -> Result<(), String> {
             }
             "-O0" | "-O1" | "-O2" => optimization = Some(option),
             "--debug-names" => debug_names = true,
-            "--vm" => vm_mode = true,
-            "--compiler" => compiler = args.next().ok_or("missing compiler path")?,
+            "--vm" | "--source" => {
+                if mode.is_some() {
+                    return Err("choose only one mode, --vm or --source".into());
+                }
+                mode = Some(option);
+            }
+            "--compiler" => {
+                compiler = Some(std::path::PathBuf::from(
+                    args.next().ok_or("missing compiler path")?,
+                ))
+            }
             _ => return Err(format!("unknown option: {option}")),
         }
     }
@@ -273,7 +309,11 @@ fn run() -> Result<(), String> {
     {
         return Err("choose a separate output file".into());
     }
-    let transformed = if vm_mode {
+    let transformed = if mode.as_deref() != Some("--source") {
+        let compiler = match compiler {
+            Some(path) => path,
+            None => bundled_compiler()?,
+        };
         let code = whole_vm::compile(
             &compiler,
             &input,
@@ -282,11 +322,17 @@ fn run() -> Result<(), String> {
         )?;
         emit(&code, seed)?
     } else {
-        if optimization.is_some() || debug_names {
-            return Err("optimization and --debug-names require --vm".into());
+        if optimization.is_some() || debug_names || compiler.is_some() {
+            return Err("--source cannot use VM compiler options".into());
         }
         let source = fs::read_to_string(&input).map_err(|e| format!("{input}: {e}"))?;
-        emit(&source, seed)?
+        let result = emit(&source, seed)?;
+        if result == source {
+            eprintln!(
+                "warning: --source produced an unchanged file because no eligible string literals were found"
+            );
+        }
+        result
     };
     fs::write(&output, transformed).map_err(|e| format!("{output}: {e}"))
 }

@@ -1,6 +1,16 @@
 # Luau obfuscator
 
-Build with Rust 1.100 and Cargo. Generated scripts use ordinary Luau without loadstring.
+Extract the Windows build into one folder. Keep both executables together. Run the following command in PowerShell from that folder.
+
+```powershell
+.\luau_obfuscator.exe input.luau output.luau
+```
+
+The default mode translates the whole script into VM instructions. Generated scripts use ordinary Luau without loadstring. Earlier releases defaulted to rewriting string literals only. Use `--source` for that behavior.
+
+## Building from source
+
+Use Rust 1.100 and Cargo.
 
 ```powershell
 cargo build --locked --release
@@ -9,14 +19,14 @@ cargo build --locked --release
 
 Use a separate output path. For VM mode, extract the [Luau 0.750 Windows tools](https://github.com/luau-lang/luau/releases/tag/0.750) into tools/luau or pass --compiler with the path to luau-compile. Run from the project root.
 
-- With --vm the tool translates compiler output into register instructions and embeds a Luau interpreter. This experimental mode supports branches, arithmetic, tables, closures, loops, varargs and multiple returns.
-- Without --vm it rewrites runtime string literals with a shared table decoded at startup and keeps source structure and types. This mode needs no external compiler.
+- By default or with --vm the tool translates compiler output into register instructions and embeds a Luau interpreter. This experimental mode supports branches, arithmetic, tables, closures, loops, varargs and multiple returns.
+- With --source it rewrites runtime string literals with a shared table decoded at startup and keeps source structure and types. This mode needs no external compiler. Scripts without eligible literals pass through unchanged with a warning.
 - For debugging, add `--vm --debug-names`. This emits named interpreter functions for tracebacks. It exposes function names and can significantly increase file size. The default VM omits those names. Userdata method identifiers remain visible to support native colon calls.
 - Use --seed with an unsigned decimal integer for reproducible builds. The default seed varies between runs. The masks are reversible. Keep private data on the server.
 
 ## Continuous builds
 
-Each push to main runs source mode and all three VM optimization levels on Windows. Successful runs publish the executable as a downloadable artifact under [Test and publish](https://github.com/arcwiser/obuscator/actions/workflows/build.yml). The VM compiler is a separate download.
+Each push to main runs source mode and all three VM optimization levels on Windows. Successful runs publish the executable as a downloadable artifact under [Test and publish](https://github.com/arcwiser/obuscator/actions/workflows/build.yml). The artifact includes the pinned Luau compiler, its license notices and this README.
 
 ## Verification
 

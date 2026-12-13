@@ -432,7 +432,7 @@ fn translate(data: &[u8], debug_names: bool) -> Result<String> {
         .replace("__PROGRAM__", &program))
 }
 pub fn compile(
-    compiler: &str,
+    compiler: &std::path::Path,
     input: &str,
     optimization: &str,
     debug_names: bool,
@@ -441,7 +441,7 @@ pub fn compile(
         .args(["--binary", optimization, "-g1"])
         .arg(std::path::absolute(input).map_err(|e| e.to_string())?)
         .output()
-        .map_err(|e| format!("{compiler}: {e}"))?;
+        .map_err(|e| format!("{}: {e}", compiler.display()))?;
     if !result.status.success() {
         return Err(String::from_utf8_lossy(&result.stderr).into_owned());
     }
