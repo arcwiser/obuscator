@@ -1,4 +1,5 @@
 """Compare standalone Luau 0.750 conformance scripts with VM builds."""
+import argparse
 import re
 import subprocess
 import sys
@@ -31,13 +32,13 @@ def normalized(name, data):
     return data
 
 
-def check(name):
+def check(name, level):
     source = SUITE / (name + ".luau")
-    output = ROOT / "target" / (name + ".conformance.luau")
+    output = ROOT / "target" / (name + level + ".conformance.luau")
     original = run(LUAU, source)
     if original.returncode:
         return "host", original.stderr
-    build = run(EXE, source, output, "--vm", "--seed", "77")
+    build = run(EXE, source, output, "--vm", level, "--seed", "77")
     if build.returncode:
         return "build", build.stderr
     actual = run(LUAU, output)
@@ -52,9 +53,13 @@ if __name__ == "__main__":
     if not SUITE.is_dir():
         sys.exit("Missing target/luau-upstream/tests/conformance")
     counts = {}
-    for case in sys.argv[1:] or CASES:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("-O", choices=["0", "1", "2"], default="0")
+    parser.add_argument("cases", nargs="*")
+    args = parser.parse_args()
+    for case in args.cases or CASES:
         try:
-            status, info = check(case)
+            status, info = check(case, "-O" + args.O)
         except subprocess.TimeoutExpired:
             status, info = "timeout", b""
         counts[status] = counts.get(status, 0) + 1

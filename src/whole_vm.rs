@@ -1,4 +1,4 @@
-//! Reader for Luau 0.750 bytecode v14 emitted at -O0. Only compiler output
+//! Reader for Luau 0.750 bytecode v14 emitted at -O0 through -O2. Only compiler output
 //! is consumed. Generated scripts contain ordinary Luau data and functions.
 use std::{fmt::Write, process::Command};
 type Result<T> = std::result::Result<T, String>;
@@ -64,6 +64,11 @@ fn constants(r: &mut Reader, strings: &[String]) -> Result<Vec<String>> {
                 }
             }
             3 => constant(strings, r.var()?)?.to_owned(),
+            4 => {
+                // The instruction also carries the full import path.
+                r.word()?;
+                "nil".into()
+            }
             5 | 8 => {
                 let mut t = String::from("{");
                 for _ in 0..r.var()? {
@@ -107,11 +112,12 @@ fn read_code(code: &[u8]) -> Result<Vec<Instruction>> {
         let d = (word as i32) >> 16;
         let branch = match op {
             3 => Some(pc + 1 + c as i64),
-            23..=32 | 56..=59 | 61 | 76 => Some(pc + 1 + d as i64),
+            23..=32 | 56..=59 | 61 | 76..=80 => Some(pc + 1 + d as i64),
             67 => Some(pc + 1 + ((word as i32) >> 8) as i64),
             _ => None,
         };
-        let x = if matches!(op, 7 | 8 | 15 | 16 | 20 | 27..=32 | 53 | 55 | 58 | 66 | 87) {
+        let x = if matches!(op, 7 | 8 | 12 | 15 | 16 | 20 | 27..=32 | 53 | 55 | 58 | 60 | 66 | 74 | 75 | 77..=80 | 87)
+        {
             words.word()? as usize
         } else {
             0
@@ -152,6 +158,18 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<()> {
             while index < instructions.len() && instructions[index].op == 70 {
                 index += 1;
             }
+        } else if matches!(i.op, 21 | 87)
+            && i.c == 0
+            && let Some(next) = instructions.get(index)
+            && matches!(next.op, 21 | 87)
+            && next.b == 0
+            && next.c != 0
+            && matches!(i.a.checked_sub(next.a), Some(1 | 2))
+            && !targets.contains(&next.pc)
+        {
+            // The consumer takes every producer result, possibly after one
+            // fixed argument. Forward on the host stack, including nil holes.
+            index += 1;
         } else if i.op == 5
             && let Some(next) = instructions.get(index)
             && !targets.contains(&next.pc)
@@ -181,6 +199,10 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<()> {
         };
         let k = |i| constant(&pool, i);
         let args = match op {
+            21 | 87 if group.len() == 2 => {
+                let consumer = &group[1];
+                format!("58,{a},{},{},{}", b as i16 - 1, consumer.a, consumer.c - 1)
+            }
             5 if group.len() == 2 => {
                 let math = &group[1];
                 format!(
@@ -210,7 +232,30 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<()> {
             21 | 87 if (1..=4).contains(&b) && (1..=2).contains(&c) => {
                 format!("57,{a},{},{}", b - 1, c - 1)
             }
-            0 | 65 => "1".into(),
+            // FASTCALL hints always have a portable call sequence following them.
+            0 | 60 | 65 | 68 | 73..=75 | 89 => "1".into(),
+            12 => {
+                let count = x >> 30;
+                if count == 0 {
+                    return Err("empty import".into());
+                }
+                let mut import = format!("59,{a}");
+                for i in 0..count {
+                    write!(import, ",{}", k((x >> (20 - 10 * i)) & 1023)?).unwrap();
+                }
+                import
+            }
+            39..=44 | 47 | 48 | 82 => format!("60,{a},{b},{op},{}", k(c as usize)?),
+            71 | 72 => format!("61,{a},{c},{op},{}", k(b as usize)?),
+            77..=80 => {
+                let value = match op {
+                    77 => "nil",
+                    78 if x & 1 == 0 => "false",
+                    78 => "true",
+                    _ => k(x & 0xffffff)?,
+                };
+                format!("62,{a},{target},{},{value}", x >> 31)
+            }
             2 => format!("2,{a}"),
             3 => format!("3,{a},{b},{target}"),
             4 => format!("4,{a},{d}"),
@@ -279,9 +324,9 @@ fn translate(data: &[u8]) -> Result<String> {
         .replace("__MAIN__", &main.to_string())
         .replace("__PROGRAM__", &program))
 }
-pub fn compile(compiler: &str, input: &str) -> Result<String> {
+pub fn compile(compiler: &str, input: &str, optimization: &str) -> Result<String> {
     let result = Command::new(compiler)
-        .args(["--binary", "-O0", "-g0"])
+        .args(["--binary", optimization, "-g0"])
         .arg(std::path::absolute(input).map_err(|e| e.to_string())?)
         .output()
         .map_err(|e| format!("{compiler}: {e}"))?;

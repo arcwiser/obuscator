@@ -18,11 +18,12 @@ try {
         $source = $file.FullName
         $expected = & $luau $source
         if ($LASTEXITCODE -ne 0) { throw "Source failed to run $source" }
-        foreach ($mode in 'source','vm') {
+        foreach ($mode in 'source','vm','O1','O2') {
             $output = "target/$($file.BaseName).$mode.luau"
             Write-Output "$source ($mode)"
             $flags = @()
             if ($mode -eq 'vm') { $flags = @('--vm','--compiler',$compiler) }
+            if ($mode -like 'O?') { $flags = @('--vm','--compiler',$compiler,"-$mode") }
             & ./target/release/luau_obfuscator.exe $source $output --seed 123456 @flags
             if ($LASTEXITCODE -ne 0) { throw 'Obfuscation failed' }
             & $compiler --null $output | Out-Null

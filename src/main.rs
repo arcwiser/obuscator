@@ -239,8 +239,7 @@ end
 
 fn run() -> Result<(), String> {
     let mut args = env::args().skip(1);
-    const HELP: &str =
-        "usage: luau_obfuscator <input.luau> <output.luau> [--vm] [--compiler PATH] [--seed U64]";
+    const HELP: &str = "usage: luau_obfuscator <input.luau> <output.luau> [--vm [-O0|-O1|-O2]] [--compiler PATH] [--seed U64]";
     let input = args.next().ok_or(HELP)?;
     if matches!(input.as_str(), "-h" | "--help") {
         println!("{HELP}");
@@ -250,6 +249,7 @@ fn run() -> Result<(), String> {
     use std::hash::{BuildHasher, RandomState};
     let mut seed = RandomState::new().hash_one(&input);
     let mut vm_mode = false;
+    let mut optimization = None;
     let mut compiler = "tools/luau/luau-compile.exe".to_string();
     while let Some(option) = args.next() {
         match option.as_str() {
@@ -260,6 +260,7 @@ fn run() -> Result<(), String> {
                     .parse()
                     .map_err(|e: std::num::ParseIntError| e.to_string())?
             }
+            "-O0" | "-O1" | "-O2" => optimization = Some(option),
             "--vm" => vm_mode = true,
             "--compiler" => compiler = args.next().ok_or("missing compiler path")?,
             _ => return Err(format!("unknown option: {option}")),
@@ -271,9 +272,12 @@ fn run() -> Result<(), String> {
         return Err("choose a separate output file".into());
     }
     let transformed = if vm_mode {
-        let code = whole_vm::compile(&compiler, &input)?;
+        let code = whole_vm::compile(&compiler, &input, optimization.as_deref().unwrap_or("-O0"))?;
         emit(&code, seed)?
     } else {
+        if optimization.is_some() {
+            return Err("optimization requires --vm".into());
+        }
         let source = fs::read_to_string(&input).map_err(|e| format!("{input}: {e}"))?;
         emit(&source, seed)?
     };

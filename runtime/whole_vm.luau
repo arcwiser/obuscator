@@ -13,7 +13,10 @@ local function make(proto: number, up: any): any
         local registers: any = {}
         local open: any = {}
         -- Keep excess parameters in the native vararg frame until requested.
-        for index = 1, instructions[0] do
+        -- A single assignment requests exactly one value from the native frame.
+        -- select(1, ...) would first copy the entire argument list.
+        if instructions[0] > 0 then registers[0] = ... end
+        for index = 2, instructions[0] do
             registers[index - 1] = pick(index, ...)
         end
         local top = instructions[0] - 1
@@ -77,6 +80,37 @@ local function make(proto: number, up: any): any
                 elseif action == 3 then registers[c] = lhs / rhs
                 elseif action == 4 then registers[c] = lhs % rhs
                 else registers[c] = lhs ^ rhs end
+            elseif op == 59 then
+                local value = envOf(1)[b]
+                for i = 4, #ins do value = value[ins[i]] end
+                registers[a] = value
+            elseif op == 60 then
+                local x, y = registers[b], ins[5]
+                if c == 39 then registers[a] = x + y
+                elseif c == 40 then registers[a] = x - y
+                elseif c == 41 then registers[a] = x * y
+                elseif c == 42 then registers[a] = x / y
+                elseif c == 43 then registers[a] = x % y
+                elseif c == 44 then registers[a] = x ^ y
+                elseif c == 47 then registers[a] = x and y
+                elseif c == 48 then registers[a] = x or y
+                else registers[a] = x // y end
+            elseif op == 61 then
+                if c == 71 then registers[a] = ins[5] - registers[b]
+                else registers[a] = ins[5] / registers[b] end
+            elseif op == 62 then
+                if (registers[a] == ins[5]) ~= (c == 1) then pc = b end
+            elseif op == 58 then
+                local last = if b == -1 then top else a+b
+                local wanted = ins[5]
+                local results
+                if a == c+1 then
+                    results = lib.pack(registers[c](registers[a](lib.unpack(registers, a+1, last))))
+                else
+                    results = lib.pack(registers[c](registers[c+1], registers[a](lib.unpack(registers, a+1, last))))
+                end
+                lib.move(results, 1, wanted, c, registers)
+                top = c+wanted-1
             elseif op == 18 then
                 local count = if b == -1 then top - a else b
                 local results = lib.pack(registers[a](lib.unpack(registers, a+1, a+count)))
