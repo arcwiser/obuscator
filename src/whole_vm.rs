@@ -1,406 +1,211 @@
-use std::{collections::HashMap, process::Command};
-
-#[derive(Default)]
-struct Proto {
-    instructions: Vec<Instruction>,
-    labels: HashMap<String, usize>,
-    children: Vec<usize>,
-    params: usize,
-}
-struct Instruction {
-    op: String,
-    args: Vec<String>,
-    annotation: Option<String>,
-}
-
-const OPS: &[&str] = &[
-    "NOP",
-    "LOADNIL",
-    "LOADB",
-    "LOADN",
-    "LOADK",
-    "MOVE",
-    "GETGLOBAL",
-    "SETGLOBAL",
-    "GETTABLE",
-    "SETTABLE",
-    "GETTABLEKS",
-    "SETTABLEKS",
-    "GETTABLEN",
-    "SETTABLEN",
-    "NEWTABLE",
-    "SETLIST",
-    "NEWCLOSURE",
-    "CALL",
-    "CALLFB",
-    "RETURN",
-    "JUMP",
-    "JUMPBACK",
-    "JUMPIF",
-    "JUMPIFNOT",
-    "JUMPIFEQ",
-    "JUMPIFNOTEQ",
-    "JUMPIFLT",
-    "JUMPIFLE",
-    "JUMPIFNOTLT",
-    "JUMPIFNOTLE",
-    "ADD",
-    "SUB",
-    "MUL",
-    "DIV",
-    "MOD",
-    "POW",
-    "CONCAT",
-    "NOT",
-    "MINUS",
-    "LENGTH",
-    "NAMECALL",
-    "FORNPREP",
-    "FORNLOOP",
-    "DUPTABLE",
-    "GETUPVAL",
-    "SETUPVAL",
-    "CAPTURE",
-    "CLOSEUPVALS",
-    "GETVARARGS",
-    "FORGPREP",
-    "FORGLOOP",
-];
-
-fn parse(text: &str) -> Result<Vec<Proto>, String> {
-    let mut protos: Vec<Proto> = Vec::new();
-    let mut current = None;
-    for raw in text.lines() {
-        let mut line = raw.trim();
-        if line.starts_with("Function ") {
-            let index: usize = line["Function ".len()..]
-                .split_whitespace()
-                .next()
-                .ok_or("invalid function header")?
-                .parse()
-                .map_err(|_| "invalid function index")?;
-            if index != protos.len() {
-                return Err("nonsequential function indices".into());
+//! Reader for Luau 0.750 bytecode v14 emitted at -O0. Only compiler output
+//! is consumed. Generated scripts contain ordinary Luau data and functions.
+use std::{fmt::Write, process::Command};
+type Result<T> = std::result::Result<T, String>;
+struct Reader<'a>(&'a [u8]);
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
+        let (v, rest) = self.0.split_at_checked(n).ok_or("truncated bytecode")?;
+        self.0 = rest;
+        Ok(v)
+    }
+    fn byte(&mut self) -> Result<u8> {
+        Ok(self.take(1)?[0])
+    }
+    fn word(&mut self) -> Result<u32> {
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+    fn var(&mut self) -> Result<usize> {
+        let mut n = 0;
+        for i in 0..5 {
+            let v = self.byte()?;
+            n |= ((v & 127) as usize) << (7 * i);
+            if v < 128 {
+                return Ok(n);
             }
-            protos.push(Proto::default());
-            current = Some(index);
-            continue;
         }
-        if line.is_empty() || line.starts_with("REMARK ") {
-            continue;
-        }
-        let Some(id) = current else { continue };
-        if line.starts_with("local ") {
-            if line.contains("start pc 0 ") {
-                protos[id].params += 1;
-            }
-            continue;
-        }
-        if line.bytes().next().is_some_and(|c| c.is_ascii_digit()) && line.contains(':') {
-            continue;
-        }
-        if let Some((label, rest)) = line.split_once(':') {
-            if label.starts_with('L') && label[1..].bytes().all(|c| c.is_ascii_digit()) {
-                let target = protos[id].instructions.len();
-                protos[id].labels.insert(label.to_string(), target);
-                line = rest.trim();
-                if line.is_empty() {
-                    continue;
+        Err("oversized bytecode field".into())
+    }
+    fn block(&mut self) -> Result<&'a [u8]> {
+        let n = self.var()?;
+        self.take(n)
+    }
+}
+fn literal(v: &[u8]) -> String {
+    let mut s = String::from("\"");
+    for b in v {
+        write!(s, "\\{b:03}").unwrap()
+    }
+    s.push('"');
+    s
+}
+fn constant(pool: &[String], i: usize) -> Result<&str> {
+    pool.get(i)
+        .map(String::as_str)
+        .ok_or_else(|| format!("invalid constant {i}"))
+}
+fn constants(r: &mut Reader, strings: &[String]) -> Result<Vec<String>> {
+    let mut pool = Vec::new();
+    for _ in 0..r.var()? {
+        let tag = r.byte()?;
+        let value = match tag {
+            0 => "nil".into(),
+            1 => (r.byte()? != 0).to_string(),
+            2 => {
+                let n = f64::from_le_bytes(r.take(8)?.try_into().unwrap());
+                if !n.is_finite() {
+                    return Err("nonfinite constant".into());
                 }
+                format!("{n:?}")
             }
-        }
-        let (head, annotation) = if let Some(start) = line.find(" [") {
-            (
-                &line[..start],
-                Some(line[start + 2..].trim_end_matches(']').to_string()),
-            )
-        } else {
-            (line, None)
+            3 => constant(strings, r.var()?)?.to_owned(),
+            5 | 8 => {
+                let mut t = String::from("{");
+                for _ in 0..r.var()? {
+                    let key = constant(&pool, r.var()?)?;
+                    if tag == 8 {
+                        let index = r.word()? as i32;
+                        if index >= 0 {
+                            write!(t, "[{key}]={},", constant(&pool, index as usize)?).unwrap()
+                        }
+                    }
+                }
+                t.push('}');
+                t
+            }
+            6 => r.var()?.to_string(),
+            _ => return Err(format!("unsupported constant tag {tag}")),
         };
-        let mut words = head.split_whitespace();
-        let op = words.next().ok_or("empty instruction")?.to_string();
-        if !OPS.contains(&op.as_str()) {
-            return Err(format!("whole VM does not yet support opcode {op}"));
+        pool.push(value);
+    }
+    Ok(pool)
+}
+fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<()> {
+    let params = r.take(5)?[1];
+    r.block()?; // type information
+    let size = r.var()?;
+    let code = r.take(size * 4)?;
+    let pool = constants(r, strings)?;
+    let children = (0..r.var()?).map(|_| r.var()).collect::<Result<Vec<_>>>()?;
+    write!(out, "{{[0]={params},").unwrap();
+    let mut words = Reader(code);
+    // Keep word offsets stable by emitting a NOP for each auxiliary word.
+    while !words.0.is_empty() {
+        let pc = (size - words.0.len() / 4) as i64 + 1;
+        let word = words.word()?;
+        let [op, a, b, c] = word.to_le_bytes();
+        let d = (word as i32) >> 16;
+        let target = pc + 1 + d as i64;
+        let aux = matches!(op, 7 | 8 | 15 | 16 | 20 | 27..=32 | 53 | 55 | 58 | 66 | 87);
+        let x = if aux { words.word()? as usize } else { 0 };
+        let k = |i| constant(&pool, i);
+        let args = match op {
+            0 | 65 => "1".into(),
+            2 => format!("2,{a}"),
+            3 => format!("3,{a},{b},{}", pc + 1 + c as i64),
+            4 => format!("4,{a},{d}"),
+            5 | 66 => format!("5,{a},{}", k(if op == 5 { d as usize } else { x })?),
+            6 => format!("6,{a},{b}"),
+            7 | 8 => format!("{op},{a},{}", k(x)?),
+            9 | 10 => format!("{},{a},{b}", op + 36),
+            11 => format!("48,{a}"),
+            13 | 14 => format!("{},{a},{b},{c}", op - 4),
+            15 | 16 | 20 => format!("{},{a},{b},{}", if op == 20 { 41 } else { op - 4 }, k(x)?),
+            17 | 18 => format!("{},{a},{b},{}", op - 4, c as u16 + 1),
+            19 => format!(
+                "17,{a},{}",
+                children.get(d as usize).ok_or("invalid child")?
+            ),
+            21 | 87 => format!("18,{a},{},{}", b as i16 - 1, c as i16 - 1),
+            22 => format!("20,{a},{}", b as i16 - 1),
+            23 | 24 => format!("21,{target}"),
+            25 | 26 => format!("{},{a},{target}", op - 2),
+            27..=32 => format!(
+                "{},{a},{x},{target}",
+                [25, 28, 27, 26, 30, 29][(op - 27) as usize]
+            ),
+            33..=38 => format!("{},{a},{b},{c}", op - 2),
+            45 | 46 => format!("{},{a},{b},{c}", op + 8),
+            49 => format!("37,{a},{b},{c}"),
+            50..=52 => format!("{},{a},{b}", op - 12),
+            53 => format!("15,{a}"),
+            54 => format!("44,{a},{}", k(d as usize)?),
+            55 => format!("16,{a},{b},{},{x}", c as i16 - 1),
+            56 | 57 => format!("{},{a},{target}", op - 14),
+            58 => format!("51,{a},{target},{}", x & 255),
+            59 | 61 | 76 => format!("50,{a},{target}"),
+            63 => format!("49,{a},{}", b as i16 - 1),
+            64 => format!("17,{a},{}", k(d as usize)?),
+            67 => format!("21,{}", pc + 1 + ((word as i32) >> 8) as i64),
+            70 => format!("47,{},{b}", a + 1),
+            81 => format!("52,{a},{b},{c}"),
+            _ => return Err(format!("unsupported opcode {op} at word {pc}")),
+        };
+        write!(out, "{{{args}}},").unwrap();
+        if aux {
+            out.push_str("{1},")
         }
-        protos[id].instructions.push(Instruction {
-            op,
-            args: words.map(str::to_string).collect(),
-            annotation,
-        });
     }
-    if protos.is_empty() {
-        return Err("compiler produced no functions".into());
-    }
-    let mut stack = Vec::new();
-    for id in 0..protos.len() {
-        let count = protos[id]
-            .instructions
-            .iter()
-            .filter(|x| x.op == "NEWCLOSURE")
-            .map(|x| {
-                x.args
-                    .get(1)
-                    .and_then(|v| number(v, 'P').ok())
-                    .unwrap_or(-1)
-                    + 1
-            })
-            .max()
-            .unwrap_or(0) as usize;
-        if count > stack.len() {
-            return Err("invalid prototype tree".into());
-        }
-        protos[id].children = stack.split_off(stack.len() - count);
-        stack.push(id);
-    }
-    if stack.len() != 1 {
-        return Err("compiler prototype tree is ambiguous".into());
-    }
-    Ok(protos)
+    out.push_str("},\n");
+    Ok(())
 }
 
-fn number(arg: &str, prefix: char) -> Result<i64, String> {
-    let value = arg
-        .strip_prefix(prefix)
-        .ok_or_else(|| format!("expected {prefix} operand: {arg}"))?;
-    value.parse().map_err(|_| format!("invalid operand: {arg}"))
-}
-fn integer(arg: &str) -> Result<i64, String> {
-    arg.parse()
-        .map_err(|_| format!("invalid integer operand: {arg}"))
-}
-fn label(proto: &Proto, arg: &str) -> Result<i64, String> {
-    proto
-        .labels
-        .get(arg)
-        .map(|x| *x as i64 + 1)
-        .ok_or_else(|| format!("unknown jump label: {arg}"))
-}
-fn quoted_bytes(bytes: &[u8]) -> String {
-    let mut result = String::from("\"");
-    for byte in bytes {
-        result.push_str(&format!("\\{:03}", byte));
+fn translate(data: &[u8]) -> Result<String> {
+    let mut r = Reader(data);
+    if r.take(2)? != [14, 3] {
+        return Err("expected Luau 0.750 bytecode v14".into());
     }
-    result.push('"');
-    result
-}
-fn annotation_value(inst: &Instruction) -> Result<String, String> {
-    let annotation = inst
-        .annotation
-        .as_ref()
-        .ok_or_else(|| format!("{} missing constant annotation", inst.op))?;
-    if annotation.starts_with('\'') {
-        Ok(quoted_bytes(&super::decode(annotation)?))
-    } else if annotation == "nil" || annotation == "true" || annotation == "false" {
-        Ok(annotation.clone())
-    } else {
-        let _: f64 = annotation
-            .parse()
-            .map_err(|_| format!("unsupported constant: {annotation}"))?;
-        Ok(annotation.clone())
+    let mut strings = vec![String::new()];
+    for _ in 0..r.var()? {
+        strings.push(literal(r.block()?));
     }
-}
-fn emit_instruction(proto: &Proto, index: usize, inst: &Instruction) -> Result<String, String> {
-    let code = OPS.iter().position(|x| *x == inst.op).unwrap() + 1;
-    let arg = |i: usize| -> Result<&str, String> {
-        inst.args
-            .get(i)
-            .map(String::as_str)
-            .ok_or_else(|| format!("{} missing operand {i}", inst.op))
-    };
-    let reg = |i| number(arg(i)?, 'R');
-    let int = |i| integer(arg(i)?);
-    let mut operands = Vec::new();
-    match inst.op.as_str() {
-        "NOP" => {}
-        "LOADNIL" => operands.push(reg(0)?.to_string()),
-        "LOADB" => {
-            operands.push(reg(0)?.to_string());
-            operands.push(int(1)?.to_string());
-            let skip = inst
-                .args
-                .get(2)
-                .map(|x| integer(x))
-                .transpose()?
-                .unwrap_or(0);
-            operands.push((index as i64 + 2 + skip).to_string());
-        }
-        "LOADN" => {
-            operands.push(reg(0)?.to_string());
-            operands.push(int(1)?.to_string());
-        }
-        "LOADK" | "GETGLOBAL" | "SETGLOBAL" => {
-            operands.push(reg(0)?.to_string());
-            operands.push(annotation_value(inst)?);
-        }
-        "GETTABLEKS" | "SETTABLEKS" | "NAMECALL" => {
-            operands.push(reg(0)?.to_string());
-            operands.push(reg(1)?.to_string());
-            operands.push(annotation_value(inst)?);
-        }
-        "MOVE" | "NOT" | "MINUS" | "LENGTH" => {
-            operands.push(reg(0)?.to_string());
-            operands.push(reg(1)?.to_string());
-        }
-        "GETTABLE" | "SETTABLE" | "ADD" | "SUB" | "MUL" | "DIV" | "MOD" | "POW" | "CONCAT" => {
-            operands.push(reg(0)?.to_string());
-            operands.push(reg(1)?.to_string());
-            operands.push(reg(2)?.to_string());
-        }
-        "GETTABLEN" | "SETTABLEN" => {
-            operands.push(reg(0)?.to_string());
-            operands.push(reg(1)?.to_string());
-            operands.push(int(2)?.to_string());
-        }
-        "NEWTABLE" | "DUPTABLE" => operands.push(reg(0)?.to_string()),
-        "SETLIST" => {
-            operands.push(reg(0)?.to_string());
-            operands.push(reg(1)?.to_string());
-            operands.push(int(2)?.to_string());
-            operands.push(annotation_value(inst)?);
-        }
-        "NEWCLOSURE" => {
-            let child = number(arg(1)?, 'P')? as usize;
-            operands.push(reg(0)?.to_string());
-            operands.push(
-                proto
-                    .children
-                    .get(child)
-                    .ok_or("invalid child prototype")?
-                    .to_string(),
-            );
-        }
-        "CALL" | "CALLFB" => {
-            operands.push(reg(0)?.to_string());
-            operands.push(int(1)?.to_string());
-            operands.push(int(2)?.to_string());
-        }
-        "RETURN" => {
-            operands.push(reg(0)?.to_string());
-            operands.push(int(1)?.to_string());
-        }
-        "JUMP" | "JUMPBACK" => operands.push(label(proto, arg(0)?)?.to_string()),
-        "JUMPIF" | "JUMPIFNOT" => {
-            operands.push(reg(0)?.to_string());
-            operands.push(label(proto, arg(1)?)?.to_string());
-        }
-        "JUMPIFEQ" | "JUMPIFNOTEQ" | "JUMPIFLT" | "JUMPIFLE" | "JUMPIFNOTLT" | "JUMPIFNOTLE" => {
-            operands.push(reg(0)?.to_string());
-            operands.push(reg(1)?.to_string());
-            operands.push(label(proto, arg(2)?)?.to_string());
-        }
-        "FORNPREP" | "FORNLOOP" => {
-            operands.push(reg(0)?.to_string());
-            operands.push(label(proto, arg(1)?)?.to_string());
-        }
-        "GETUPVAL" | "SETUPVAL" => {
-            operands.push(reg(0)?.to_string());
-            operands.push(number(arg(1)?, 'U')?.to_string());
-        }
-        "CAPTURE" => {
-            let kind = match arg(0)? {
-                "VAL" => 1,
-                "REF" => 2,
-                "UPVAL" => 3,
-                other => return Err(format!("unknown capture kind: {other}")),
-            };
-            let source = if kind == 3 {
-                number(arg(1)?, 'U')?
-            } else {
-                reg(1)?
-            };
-            operands.push(kind.to_string());
-            operands.push(source.to_string());
-        }
-        "CLOSEUPVALS" => operands.push(reg(0)?.to_string()),
-        "GETVARARGS" => {
-            operands.push(reg(0)?.to_string());
-            operands.push(int(1)?.to_string());
-        }
-        "FORGPREP" => {
-            operands.push(reg(0)?.to_string());
-            operands.push(label(proto, arg(1)?)?.to_string());
-        }
-        "FORGLOOP" => {
-            operands.push(reg(0)?.to_string());
-            operands.push(label(proto, arg(1)?)?.to_string());
-            operands.push(int(2)?.to_string());
-        }
-        other => return Err(format!("unimplemented opcode: {other}")),
+    while r.byte()? != 0 {
+        r.var()?;
     }
-    Ok(format!("{{{code},{}}}", operands.join(",")))
-}
-fn emit_program(protos: &[Proto]) -> Result<String, String> {
-    let mut result = String::from("{\n");
-    for (id, proto) in protos.iter().enumerate() {
-        result.push_str(&format!("[{id}]={{[0]={},", proto.params));
-        for (index, inst) in proto.instructions.iter().enumerate() {
-            result.push_str(&emit_instruction(proto, index, inst)?);
-            result.push(',');
-        }
-        result.push_str("},\n");
+    let n = r.var()?;
+    let mut program = String::from("{\n");
+    for i in 0..n {
+        write!(program, "[{i}]=").unwrap();
+        proto(&mut Reader(r.block()?), &strings, &mut program)
+            .map_err(|e| format!("function {i}: {e}"))?;
     }
-    result.push('}');
-    Ok(result)
+    program.push('}');
+    let main = r.var()?;
+    if main >= n || !r.0.is_empty() {
+        return Err("invalid program boundary".into());
+    }
+    Ok(include_str!("../runtime/whole_vm.luau")
+        .replace("__MAIN__", &main.to_string())
+        .replace("__PROGRAM__", &program))
 }
-
-pub fn compile(compiler: &str, input: &str) -> Result<String, String> {
+pub fn compile(compiler: &str, input: &str) -> Result<String> {
     let result = Command::new(compiler)
-        .arg("--text")
-        .arg("-O0")
-        .arg("-g2")
-        .arg(input)
+        .args(["--binary", "-O0", "-g0"])
+        .arg(std::path::absolute(input).map_err(|e| e.to_string())?)
         .output()
-        .map_err(|e| format!("cannot start Luau compiler {compiler}: {e}"))?;
+        .map_err(|e| format!("{compiler}: {e}"))?;
     if !result.status.success() {
-        return Err(format!(
-            "Luau compiler failed: {}",
-            String::from_utf8_lossy(&result.stderr)
-        ));
+        return Err(String::from_utf8_lossy(&result.stderr).into_owned());
     }
-    let text = compiler_text(&result.stdout);
-    let protos = parse(&text)?;
-    let program = emit_program(&protos)?;
-    let mut runtime = include_str!("../runtime/whole_vm.luau").replace("__PROGRAM__", &program);
-    runtime = runtime.replace("__MAIN__", &(protos.len() - 1).to_string());
-    Ok(runtime)
+    translate(&result.stdout)
 }
-
-fn compiler_text(bytes: &[u8]) -> String {
-    let mut output = String::new();
-    let mut remaining = bytes;
-    while !remaining.is_empty() {
-        match std::str::from_utf8(remaining) {
-            Ok(valid) => {
-                output.push_str(valid);
-                break;
-            }
-            Err(error) => {
-                let valid = error.valid_up_to();
-                output.push_str(std::str::from_utf8(&remaining[..valid]).unwrap());
-                let bad = error.error_len().unwrap_or(remaining.len() - valid);
-                for byte in &remaining[valid..valid + bad] {
-                    output.push_str(&format!("\\x{byte:02X}"));
-                }
-                remaining = &remaining[valid + bad..];
-            }
-        }
-    }
-    output
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn parses_labels_and_constants() {
-        let source = "Function 0 (??):\nLOADK R0 K0 ['hi there']\nJUMP L0\nL0: RETURN R0 1\n";
-        let protos = parse(source).unwrap();
-        let output = emit_program(&protos).unwrap();
-        assert!(output.contains("\\104\\105")); // constant bytes
-        assert!(output.contains("{21,3}")); // jump to third instruction
+    fn invalid_bytecode() {
+        for bytes in [
+            &[14, 3, 0, 0, 1, 32][..],
+            &[14, 3, 0, 0, 0, 0],
+            &[13, 3],
+            &[14, 3, 255, 255, 255, 255, 255],
+        ] {
+            assert!(translate(bytes).is_err())
+        }
     }
     #[test]
-    fn rejects_unknown_opcode() {
-        assert!(parse("Function 0 (??):\nUNSUPPORTED R0\n").is_err());
+    fn binary_strings() {
+        let bytes: Vec<_> = (0..=255).collect();
+        assert_eq!(crate::decode(&literal(&bytes)).unwrap(), bytes);
     }
 }

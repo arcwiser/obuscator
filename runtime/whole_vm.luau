@@ -103,7 +103,7 @@ local function run(proto: number, up: any, ...): ...any
             registers[a + 2] = index
             local limit, step = registers[a], registers[a + 1]
             if (if step > 0 then index <= limit else index >= limit) then pc = b end
-        elseif op == 44 then registers[a] = {}
+        elseif op == 44 then registers[a] = table.clone(b)
         elseif op == 45 then
             local cell = up[b]
             registers[a] = cell[1][cell[2]]
@@ -142,6 +142,9 @@ local function run(proto: number, up: any, ...): ...any
                 for i=1,c do registers[a+2+i] = items[i] end
                 pc = b
             end
+        elseif op == 52 then registers[a] = registers[b] // registers[c]
+        elseif op == 53 then registers[a] = registers[b] and registers[c]
+        elseif op == 54 then registers[a] = registers[b] or registers[c]
         else
             error("invalid VM opcode")
         end
