@@ -28,3 +28,16 @@ VM mode reads Luau 0.750 binary bytecode version 14 at optimization level zero. 
 The register VM combines a constant load and arithmetic into one instruction when a branch cannot enter the pair. It also embeds capture descriptors in closure instructions and specializes small calls. The translator resolves branch destinations after grouping instructions.
 
 Two reviewers were each given only the generated version of a small stateful module, one before and one after this change. Both recovered its behavior. The test script replays the final reconstruction against the original and freshly generated code for 10,000 state transitions. This checks equivalence on that sample. It does not measure the difficulty of reverse engineering future builds. Anyone receiving the generated script also receives the interpreter. Keep authoritative balance changes and validation in server-only code.
+
+## Upstream compatibility checks
+
+After the Windows test run, use Python 3 and a checkout of the matching Luau release to compare selected upstream scripts. The full selection includes a memory-intensive recursion stress test. For a smaller run, pass individual names such as `python scripts/conformance.py math locals sort`.
+
+```powershell
+git clone --depth 1 --branch 0.750 https://github.com/luau-lang/luau.git target/luau-upstream
+python scripts/conformance.py
+```
+
+The harness executes each original first. A host failure means standalone Luau could not run the original. All failures produce a nonzero exit status. Output comparisons normalize memory addresses in events while preserving repeated references, and elapsed times and comparison counts in sort.
+
+On the development machine, 20 of the 32 selected scripts matched, 11 failed on the original standalone runtime, and calls failed in the VM. Its extreme recursion test passed 4,000 arguments per call and reached a different resource limit. The project suite also exercises 10,000 recursive calls with a small argument list.

@@ -1,170 +1,175 @@
 -- Register VM generated from Luau compiler instructions.
 local program: any = __PROGRAM__
-local environment = getfenv()
+-- Bind runtime dependencies once. Each guest closure gets its own native frame.
+local envOf, bindEnv = getfenv, setfenv
+local lib, kindOf, metaOf, iterate, fail = table, type, getmetatable, next, error
+local maximum, pick = math.max, select
 local function truthy(value)
     return value ~= false and value ~= nil
 end
-local function run(proto: number, up: any, ...): ...any
-    local instructions = program[proto]
-    local registers: any = {}
-    local open: any = {}
-    local incoming = table.pack(...)
-    for index = 1, instructions[0] do
-        registers[index - 1] = incoming[index]
-    end
-    local top = incoming.n - 1
-    local pc = 1
-    while true do
-        local ins = instructions[pc]
-        if ins == nil then error("VM program counter out of range") end
-        local op, a, b, c = ins[1], ins[2], ins[3], ins[4]
-        pc += 1
-        if op == 1 then -- NOP
-        elseif op == 2 then registers[a] = nil
-        elseif op == 3 then registers[a] = b ~= 0; pc = c
-        elseif op == 4 or op == 5 then registers[a] = b
-        elseif op == 6 then registers[a] = registers[b]
-        elseif op == 7 then registers[a] = environment[b]
-        elseif op == 8 then environment[b] = registers[a]
-        elseif op == 9 then registers[a] = registers[b][registers[c]]
-        elseif op == 10 then registers[b][registers[c]] = registers[a]
-        elseif op == 11 then registers[a] = registers[b][c]
-        elseif op == 12 then registers[b][c] = registers[a]
-        elseif op == 13 then registers[a] = registers[b][c]
-        elseif op == 14 then registers[b][c] = registers[a]
-        elseif op == 15 then registers[a] = {}
-        elseif op == 16 then
-            local size = if c == -1 then top-b+1 else c
-            for index = 0, size - 1 do
-                registers[a][ins[5] + index] = registers[b + index]
-            end
-        elseif op == 56 then
-            local child = b
-            local captures: any = {}
-            registers[a] = function(...) return run(child, captures, ...) end
-            for pos = 4, #ins do
-                local n = pos - 4
-                local kind, slot = ins[pos] // 256, ins[pos] % 256
-                if kind == 0 then
-                    captures[n] = {{registers[slot]},1}
-                elseif kind == 1 then
-                    open[slot] = open[slot] or {registers,slot}
-                    captures[n] = open[slot]
-                else
-                    captures[n] = up[slot]
+local function make(proto: number, up: any): any
+    local function execute(...): ...any
+        local instructions = program[proto]
+        local registers: any = {}
+        local open: any = {}
+        -- Keep excess parameters in the native vararg frame until requested.
+        for index = 1, instructions[0] do
+            registers[index - 1] = pick(index, ...)
+        end
+        local top = instructions[0] - 1
+        local pc = 1
+        while true do
+            local ins = instructions[pc]
+            if ins == nil then fail("VM program counter out of range") end
+            local op, a, b, c = ins[1], ins[2], ins[3], ins[4]
+            pc += 1
+            if op == 1 then -- NOP
+            elseif op == 2 then registers[a] = nil
+            elseif op == 3 then registers[a] = b ~= 0; pc = c
+            elseif op == 4 or op == 5 then registers[a] = b
+            elseif op == 6 then registers[a] = registers[b]
+            elseif op == 7 then registers[a] = envOf(1)[b]
+            elseif op == 8 then envOf(1)[b] = registers[a]
+            elseif op == 9 then registers[a] = registers[b][registers[c]]
+            elseif op == 10 then registers[b][registers[c]] = registers[a]
+            elseif op == 11 then registers[a] = registers[b][c]
+            elseif op == 12 then registers[b][c] = registers[a]
+            elseif op == 13 then registers[a] = registers[b][c]
+            elseif op == 14 then registers[b][c] = registers[a]
+            elseif op == 15 then registers[a] = lib.create(b)
+            elseif op == 16 then
+                local size = if c == -1 then top-b+1 else c
+                for index = 0, size - 1 do
+                    registers[a][ins[5] + index] = registers[b + index]
                 end
+            elseif op == 56 then
+                local child = b
+                local captures: any = {}
+                registers[a] = bindEnv(make(child, captures), envOf(1))
+                for pos = 4, #ins do
+                    local n = pos - 4
+                    local kind, slot = ins[pos] // 256, ins[pos] % 256
+                    if kind == 0 then
+                        captures[n] = {{registers[slot]},1}
+                    elseif kind == 1 then
+                        open[slot] = open[slot] or {registers,slot}
+                        captures[n] = open[slot]
+                    else
+                        captures[n] = up[slot]
+                    end
 
-            end
-        elseif op == 57 then
-            local f = registers[a]
-            local value
-            if b == 0 then value = f()
-            elseif b == 1 then value = f(registers[a+1])
-            elseif b == 2 then value = f(registers[a+1], registers[a+2])
-            else value = f(registers[a+1], registers[a+2], registers[a+3]) end
-            if c == 1 then registers[a] = value end
-            top = a+c-1
-        elseif op == 55 then
-            registers[a] = b
-            local lhs, rhs, action = registers[ins[5]], registers[ins[6]], ins[7]
-            if action == 0 then registers[c] = lhs + rhs
-            elseif action == 1 then registers[c] = lhs - rhs
-            elseif action == 2 then registers[c] = lhs * rhs
-            elseif action == 3 then registers[c] = lhs / rhs
-            elseif action == 4 then registers[c] = lhs % rhs
-            else registers[c] = lhs ^ rhs end
-        elseif op == 18 then
-            local count = if b == -1 then top - a else b
-            local argv = table.create(count)
-            for index = 1, count do argv[index] = registers[a + index] end
-            local results = table.pack(registers[a](table.unpack(argv, 1, count)))
-            local resultCount = if c == -1 then results.n else c
-            for index = 1, resultCount do registers[a + index - 1] = results[index] end
-            top = a + resultCount - 1
-        elseif op == 20 then
-            local count = if b == -1 then top - a + 1 else b
-            local values = table.create(count)
-            for index = 1, count do values[index] = registers[a + index - 1] end
-            return table.unpack(values, 1, count)
-        elseif op == 21 or op == 22 then pc = a
-        elseif op == 23 then if truthy(registers[a]) then pc = b end
-        elseif op == 24 then if not truthy(registers[a]) then pc = b end
-        elseif op == 25 then if registers[a] == registers[b] then pc = c end
-        elseif op == 26 then if registers[a] ~= registers[b] then pc = c end
-        elseif op == 27 then if registers[a] < registers[b] then pc = c end
-        elseif op == 28 then if registers[a] <= registers[b] then pc = c end
-        elseif op == 29 then if not (registers[a] < registers[b]) then pc = c end
-        elseif op == 30 then if not (registers[a] <= registers[b]) then pc = c end
-        elseif op == 31 then registers[a] = registers[b] + registers[c]
-        elseif op == 32 then registers[a] = registers[b] - registers[c]
-        elseif op == 33 then registers[a] = registers[b] * registers[c]
-        elseif op == 34 then registers[a] = registers[b] / registers[c]
-        elseif op == 35 then registers[a] = registers[b] % registers[c]
-        elseif op == 36 then registers[a] = registers[b] ^ registers[c]
-        elseif op == 37 then
-            local value = registers[c]
-            for i = c-1,b,-1 do value = registers[i] .. value end
-            registers[a] = value
-        elseif op == 38 then registers[a] = not truthy(registers[b])
-        elseif op == 39 then registers[a] = -registers[b]
-        elseif op == 40 then registers[a] = #registers[b]
-        elseif op == 41 then
-            local receiver = registers[b]
-            registers[a] = receiver[c]
-            registers[a + 1] = receiver
-        elseif op == 42 then
-            local limit, step, index = registers[a], registers[a + 1], registers[a + 2]
-            if not (if step > 0 then index <= limit else index >= limit) then pc = b end
-        elseif op == 43 then
-            local index = registers[a + 2] + registers[a + 1]
-            registers[a + 2] = index
-            local limit, step = registers[a], registers[a + 1]
-            if (if step > 0 then index <= limit else index >= limit) then pc = b end
-        elseif op == 44 then registers[a] = table.clone(b)
-        elseif op == 45 then
-            local cell = up[b]
-            registers[a] = cell[1][cell[2]]
-        elseif op == 46 then
-            local cell = up[b]
-            cell[1][cell[2]] = registers[a]
-        elseif op == 48 then
-            for slot, cell in open do
-                if slot >= a then
-                    cell[1], cell[2] = {registers[slot]}, 1
-                    open[slot] = nil
                 end
-            end
-        elseif op == 49 then
-            local fixed = instructions[0]
-            if b == -1 then
-                b = math.max(0, incoming.n-fixed)
-                top = a+b-1
-            end
-            for i=1,b do registers[a+i-1] = incoming[fixed+i] end
-        elseif op == 50 then
-            local obj = registers[a]
-            if type(obj) ~= "function" then
-                local mt: any = getmetatable(obj)
-                if type(mt) == "table" and mt.__iter then
-                    registers[a], registers[a+1], registers[a+2] = mt.__iter(obj)
-                elseif type(obj) == "table" and not (mt and mt.__call) then
-                    registers[a], registers[a+1], registers[a+2] = next, obj, nil
+            elseif op == 57 then
+                local f = registers[a]
+                local value
+                if b == 0 then value = f()
+                elseif b == 1 then value = f(registers[a+1])
+                elseif b == 2 then value = f(registers[a+1], registers[a+2])
+                else value = f(registers[a+1], registers[a+2], registers[a+3]) end
+                if c == 1 then registers[a] = value end
+                top = a+c-1
+            elseif op == 55 then
+                registers[a] = b
+                local lhs, rhs, action = registers[ins[5]], registers[ins[6]], ins[7]
+                if action == 0 then registers[c] = lhs + rhs
+                elseif action == 1 then registers[c] = lhs - rhs
+                elseif action == 2 then registers[c] = lhs * rhs
+                elseif action == 3 then registers[c] = lhs / rhs
+                elseif action == 4 then registers[c] = lhs % rhs
+                else registers[c] = lhs ^ rhs end
+            elseif op == 18 then
+                local count = if b == -1 then top - a else b
+                local results = lib.pack(registers[a](lib.unpack(registers, a+1, a+count)))
+                local resultCount = if c == -1 then results.n else c
+                for index = 1, resultCount do registers[a + index - 1] = results[index] end
+                top = a + resultCount - 1
+            elseif op == 20 then
+                local count = if b == -1 then top - a + 1 else b
+                return lib.unpack(registers, a, a+count-1)
+            elseif op == 21 or op == 22 then pc = a
+            elseif op == 23 then if truthy(registers[a]) then pc = b end
+            elseif op == 24 then if not truthy(registers[a]) then pc = b end
+            elseif op == 25 then if registers[a] == registers[b] then pc = c end
+            elseif op == 26 then if registers[a] ~= registers[b] then pc = c end
+            elseif op == 27 then if registers[a] < registers[b] then pc = c end
+            elseif op == 28 then if registers[a] <= registers[b] then pc = c end
+            elseif op == 29 then if not (registers[a] < registers[b]) then pc = c end
+            elseif op == 30 then if not (registers[a] <= registers[b]) then pc = c end
+            elseif op == 31 then registers[a] = registers[b] + registers[c]
+            elseif op == 32 then registers[a] = registers[b] - registers[c]
+            elseif op == 33 then registers[a] = registers[b] * registers[c]
+            elseif op == 34 then registers[a] = registers[b] / registers[c]
+            elseif op == 35 then registers[a] = registers[b] % registers[c]
+            elseif op == 36 then registers[a] = registers[b] ^ registers[c]
+            elseif op == 37 then
+                local value = registers[c]
+                for i = c-1,b,-1 do value = registers[i] .. value end
+                registers[a] = value
+            elseif op == 38 then registers[a] = not truthy(registers[b])
+            elseif op == 39 then registers[a] = -registers[b]
+            elseif op == 40 then registers[a] = #registers[b]
+            elseif op == 41 then
+                local receiver = registers[b]
+                registers[a] = receiver[c]
+                registers[a + 1] = receiver
+            elseif op == 42 then
+                local limit, step, index = registers[a], registers[a + 1], registers[a + 2]
+                if not (if step > 0 then index <= limit else index >= limit) then pc = b end
+            elseif op == 43 then
+                local index = registers[a + 2] + registers[a + 1]
+                registers[a + 2] = index
+                local limit, step = registers[a], registers[a + 1]
+                if (if step > 0 then index <= limit else index >= limit) then pc = b end
+            elseif op == 44 then registers[a] = lib.clone(b)
+            elseif op == 45 then
+                local cell = up[b]
+                registers[a] = cell[1][cell[2]]
+            elseif op == 46 then
+                local cell = up[b]
+                cell[1][cell[2]] = registers[a]
+            elseif op == 48 then
+                for slot, cell in open do
+                    if slot >= a then
+                        cell[1], cell[2] = {registers[slot]}, 1
+                        open[slot] = nil
+                    end
                 end
-            end
-            pc = b
-        elseif op == 51 then
-            local items = table.pack(registers[a](registers[a+1],registers[a+2]))
-            if items[1] ~= nil then
-                registers[a+2] = items[1]
-                for i=1,c do registers[a+2+i] = items[i] end
+            elseif op == 49 then
+                local fixed = instructions[0]
+                if b == -1 then
+                    b = maximum(0, pick("#", ...)-fixed)
+                    top = a+b-1
+                end
+                if b > 0 then
+                    local extras = lib.pack(pick(fixed+1, ...))
+                    lib.move(extras, 1, b, a, registers)
+                end
+            elseif op == 50 then
+                local obj = registers[a]
+                if kindOf(obj) ~= "function" then
+                    local mt: any = metaOf(obj)
+                    if kindOf(mt) == "table" and mt.__iter then
+                        registers[a], registers[a+1], registers[a+2] = mt.__iter(obj)
+                    elseif kindOf(obj) == "table" and not (mt and mt.__call) then
+                        registers[a], registers[a+1], registers[a+2] = iterate, obj, nil
+                    end
+                end
                 pc = b
+            elseif op == 51 then
+                local items = lib.pack(registers[a](registers[a+1],registers[a+2]))
+                if items[1] ~= nil then
+                    registers[a+2] = items[1]
+                    for i=1,c do registers[a+2+i] = items[i] end
+                    pc = b
+                end
+            elseif op == 52 then registers[a] = registers[b] // registers[c]
+            elseif op == 53 then registers[a] = registers[b] and registers[c]
+            elseif op == 54 then registers[a] = registers[b] or registers[c]
+            else
+                fail("invalid VM opcode")
             end
-        elseif op == 52 then registers[a] = registers[b] // registers[c]
-        elseif op == 53 then registers[a] = registers[b] and registers[c]
-        elseif op == 54 then registers[a] = registers[b] or registers[c]
-        else
-            error("invalid VM opcode")
         end
     end
+    return execute
 end
-return run(__MAIN__, {}, ...)
+return make(__MAIN__, {})(...)

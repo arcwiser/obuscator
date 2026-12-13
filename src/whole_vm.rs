@@ -53,10 +53,15 @@ fn constants(r: &mut Reader, strings: &[String]) -> Result<Vec<String>> {
             1 => (r.byte()? != 0).to_string(),
             2 => {
                 let n = f64::from_le_bytes(r.take(8)?.try_into().unwrap());
-                if !n.is_finite() {
-                    return Err("nonfinite constant".into());
+                if n.is_nan() {
+                    "(0/0)".into()
+                } else if n == f64::INFINITY {
+                    "(1/0)".into()
+                } else if n == f64::NEG_INFINITY {
+                    "(-1/0)".into()
+                } else {
+                    format!("{n:?}")
                 }
-                format!("{n:?}")
             }
             3 => constant(strings, r.var()?)?.to_owned(),
             5 | 8 => {
@@ -229,7 +234,7 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<()> {
             45 | 46 => format!("{},{a},{b},{c}", op + 8),
             49 => format!("37,{a},{b},{c}"),
             50..=52 => format!("{},{a},{b}", op - 12),
-            53 => format!("15,{a}"),
+            53 => format!("15,{a},{x}"),
             54 => format!("44,{a},{}", k(d as usize)?),
             55 => format!("16,{a},{b},{},{x}", c as i16 - 1),
             56 | 57 => format!("{},{a},{target}", op - 14),

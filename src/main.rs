@@ -270,11 +270,11 @@ fn run() -> Result<(), String> {
     {
         return Err("choose a separate output file".into());
     }
-    let source = fs::read_to_string(&input).map_err(|e| format!("{input}: {e}"))?;
     let transformed = if vm_mode {
         let code = whole_vm::compile(&compiler, &input)?;
         emit(&code, seed)?
     } else {
+        let source = fs::read_to_string(&input).map_err(|e| format!("{input}: {e}"))?;
         emit(&source, seed)?
     };
     fs::write(&output, transformed).map_err(|e| format!("{output}: {e}"))
