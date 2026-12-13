@@ -11,6 +11,7 @@ Use a separate output path. For VM mode, extract the [Luau 0.750 Windows tools](
 
 - With --vm the tool translates compiler output into register instructions and embeds a Luau interpreter. This experimental mode supports branches, arithmetic, tables, closures, loops, varargs and multiple returns.
 - Without --vm it rewrites runtime string literals with a shared table decoded at startup and keeps source structure and types. This mode needs no external compiler.
+- For debugging, add `--vm --debug-names`. This emits named interpreter functions for tracebacks. It exposes function names and can significantly increase file size. The default VM omits those names. Userdata method identifiers remain visible to support native colon calls.
 - Use --seed with an unsigned decimal integer for reproducible builds. The default seed varies between runs. The masks are reversible. Keep private data on the server.
 
 ## Continuous builds
@@ -41,3 +42,17 @@ python scripts/conformance.py
 The harness executes each original first. A host failure means standalone Luau could not run the original. All failures produce a nonzero exit status. Output comparisons normalize memory addresses in events while preserving repeated references, and elapsed times and comparison counts in sort.
 
 The 21 scripts that ran under standalone Luau matched at each optimization level, including the recursive calls stress test. The other 11 failed in standalone Luau before translation. Pass `-O1` or `-O2` to the Python harness to repeat the optimized checks.
+
+### Native host checks
+
+Use a dedicated checkout of Luau 0.750 and a Visual Studio x64 developer shell with CMake, Ninja and Python 3.10 or newer. The runner embeds its checkout path at build time. The script temporarily replaces one test at a time in that checkout and restores it in a finally block. Do not run tests concurrently against that directory.
+
+```powershell
+git clone --depth 1 --branch 0.750 https://github.com/luau-lang/luau.git target/native-suite
+cmake -S target/native-suite -B target/native-build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_CXX_FLAGS_RELEASE=/Od /DNDEBUG /bigobj" -DCMAKE_EXE_LINKER_FLAGS_RELEASE=/STACK:16777216
+cmake --build target/native-build --target Luau.Conformance --parallel 6
+python scripts/native_conformance.py --debug-names
+git -C target/native-suite status --short
+```
+
+All 11 host-dependent cases passed locally with the native runner at `-O0` and debug names enabled. The protected-call case checks exact traceback names, so it fails with names omitted. These 11 checks complement the 21 standalone comparisons. They do not cover every compiler instruction, the Roblox engine, or every optimization setting.

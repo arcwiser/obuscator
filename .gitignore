@@ -2,3 +2,4 @@
 /tools/
 /out.luau
 /example.luau
+__pycache__/

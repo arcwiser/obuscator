@@ -135,14 +135,38 @@ fn read_code(code: &[u8]) -> Result<Vec<Instruction>> {
     }
     Ok(result)
 }
-fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<()> {
+fn line_numbers(r: &mut Reader, size: usize) -> Result<Vec<u32>> {
+    if r.byte()? == 0 {
+        return Ok(vec![0; size]);
+    }
+    let gap = r.byte()?;
+    if gap > 31 {
+        return Err("invalid line interval".into());
+    }
+    let offsets = r.take(size)?;
+    let mut lines = Vec::with_capacity(size);
+    let mut base = 0u32;
+    let mut delta = 0u8;
+    for (index, &byte) in offsets.iter().enumerate() {
+        if index % (1usize << gap) == 0 {
+            base = base.wrapping_add(r.word()?);
+        }
+        delta = delta.wrapping_add(byte);
+        lines.push(base.wrapping_add(delta as u32));
+    }
+    Ok(lines)
+}
+fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> {
     let params = r.take(5)?[1];
     r.block()?; // type information
     let size = r.var()?;
     let code = r.take(size * 4)?;
     let pool = constants(r, strings)?;
     let children = (0..r.var()?).map(|_| r.var()).collect::<Result<Vec<_>>>()?;
-    write!(out, "{{[0]={params},").unwrap();
+    writeln!(out, "{{[0]={params}}}").unwrap();
+    r.var()?; // definition line
+    let name = r.var()?;
+    let lines = line_numbers(r, size)?;
     let instructions = read_code(code)?;
     let targets: std::collections::HashSet<_> =
         instructions.iter().filter_map(|i| i.branch).collect();
@@ -158,17 +182,29 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<()> {
             while index < instructions.len() && instructions[index].op == 70 {
                 index += 1;
             }
+        } else if ((i.op == 63 && i.b == 0 && params == 0) || (matches!(i.op, 21 | 87) && i.c == 0))
+            && let Some(next) = instructions.get(index)
+            && next.op == 22
+            && next.b == 0
+            && !targets.contains(&next.pc)
+            && (if i.op == 63 {
+                matches!(i.a.checked_sub(next.a), Some(0..=2))
+            } else {
+                i.a == next.a
+            })
+        {
+            index += 1;
         } else if matches!(i.op, 21 | 87)
             && i.c == 0
             && let Some(next) = instructions.get(index)
             && matches!(next.op, 21 | 87)
             && next.b == 0
             && next.c != 0
-            && matches!(i.a.checked_sub(next.a), Some(1 | 2))
+            && matches!(i.a.checked_sub(next.a), Some(1..=3))
             && !targets.contains(&next.pc)
         {
-            // The consumer takes every producer result, possibly after one
-            // fixed argument. Forward on the host stack, including nil holes.
+            // The consumer takes every producer result, possibly after up to two
+            // fixed arguments. Forward on the host stack, including nil holes.
             index += 1;
         } else if i.op == 5
             && let Some(next) = instructions.get(index)
@@ -180,123 +216,152 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<()> {
         }
         groups.push(&instructions[start..index]);
     }
-    for group in groups {
-        let Instruction {
-            op,
-            a,
-            b,
-            c,
-            d,
-            x,
-            branch,
-            pc,
-        } = group[0];
-        let target = match branch {
-            Some(dest) => *pcs
-                .get(&dest)
-                .ok_or_else(|| format!("invalid branch target {dest}"))?,
-            None => 0,
-        };
-        let k = |i| constant(&pool, i);
-        let args = match op {
-            21 | 87 if group.len() == 2 => {
-                let consumer = &group[1];
-                format!("58,{a},{},{},{}", b as i16 - 1, consumer.a, consumer.c - 1)
-            }
-            5 if group.len() == 2 => {
-                let math = &group[1];
-                format!(
-                    "55,{a},{},{},{},{},{}",
-                    k(d as usize)?,
-                    math.a,
-                    math.b,
-                    math.c,
-                    math.op - 33
-                )
-            }
-            19 | 64 => {
-                let child = if op == 19 {
-                    children.get(d as usize).ok_or("invalid child")?.to_string()
-                } else {
-                    k(d as usize)?.to_owned()
-                };
-                let mut args = format!("56,{a},{child}");
-                for capture in &group[1..] {
-                    if capture.a > 2 {
-                        return Err("invalid capture".into());
+    // Bound each initializer so large programs fit native codegen limits.
+    for chunk in groups.chunks(128) {
+        out.push_str("do local function fill(t: any)\n");
+        for &group in chunk {
+            let Instruction {
+                op,
+                a,
+                b,
+                c,
+                d,
+                x,
+                branch,
+                pc,
+            } = group[0];
+            let target = match branch {
+                Some(dest) => *pcs
+                    .get(&dest)
+                    .ok_or_else(|| format!("invalid branch target {dest}"))?,
+                None => 0,
+            };
+            let k = |i| constant(&pool, i);
+            let args = match op {
+                21 | 87 if group.len() == 2 && group[1].op == 22 => {
+                    format!("64,{a},{}", b as i16 - 1)
+                }
+                21 | 87 if group.len() == 2 => {
+                    let consumer = &group[1];
+                    format!("58,{a},{},{},{}", b as i16 - 1, consumer.a, consumer.c - 1)
+                }
+                5 if group.len() == 2 => {
+                    let math = &group[1];
+                    format!(
+                        "55,{a},{},{},{},{},{}",
+                        k(d as usize)?,
+                        math.a,
+                        math.b,
+                        math.c,
+                        math.op - 33
+                    )
+                }
+                19 | 64 => {
+                    let child = if op == 19 {
+                        children.get(d as usize).ok_or("invalid child")?.to_string()
+                    } else {
+                        k(d as usize)?.to_owned()
+                    };
+                    let mut args = format!("56,{a},{child}");
+                    for capture in &group[1..] {
+                        if capture.a > 2 {
+                            return Err("invalid capture".into());
+                        }
+                        write!(args, ",{}", capture.a as u16 * 256 + capture.b as u16).unwrap();
                     }
-                    write!(args, ",{}", capture.a as u16 * 256 + capture.b as u16).unwrap();
+                    args
                 }
-                args
-            }
-            21 | 87 if (1..=4).contains(&b) && (1..=2).contains(&c) => {
-                format!("57,{a},{},{}", b - 1, c - 1)
-            }
-            // FASTCALL hints always have a portable call sequence following them.
-            0 | 60 | 65 | 68 | 73..=75 | 89 => "1".into(),
-            12 => {
-                let count = x >> 30;
-                if count == 0 {
-                    return Err("empty import".into());
+                21 | 87 if (1..=4).contains(&b) && (1..=2).contains(&c) => {
+                    format!("57,{a},{},{},{}", b - 1, c - 1, lines[pc as usize - 1])
                 }
-                let mut import = format!("59,{a}");
-                for i in 0..count {
-                    write!(import, ",{}", k((x >> (20 - 10 * i)) & 1023)?).unwrap();
+                // FASTCALL hints always have a portable call sequence following them.
+                0 | 60 | 65 | 68 | 73..=75 | 89 => "1".into(),
+                12 => {
+                    let count = x >> 30;
+                    if count == 0 {
+                        return Err("empty import".into());
+                    }
+                    let mut import = format!("59,{a}");
+                    for i in 0..count {
+                        write!(import, ",{}", k((x >> (20 - 10 * i)) & 1023)?).unwrap();
+                    }
+                    import
                 }
-                import
-            }
-            39..=44 | 47 | 48 | 82 => format!("60,{a},{b},{op},{}", k(c as usize)?),
-            71 | 72 => format!("61,{a},{c},{op},{}", k(b as usize)?),
-            77..=80 => {
-                let value = match op {
-                    77 => "nil",
-                    78 if x & 1 == 0 => "false",
-                    78 => "true",
-                    _ => k(x & 0xffffff)?,
-                };
-                format!("62,{a},{target},{},{value}", x >> 31)
-            }
-            2 => format!("2,{a}"),
-            3 => format!("3,{a},{b},{target}"),
-            4 => format!("4,{a},{d}"),
-            5 | 66 => format!("5,{a},{}", k(if op == 5 { d as usize } else { x })?),
-            6 => format!("6,{a},{b}"),
-            7 | 8 => format!("{op},{a},{}", k(x)?),
-            9 | 10 => format!("{},{a},{b}", op + 36),
-            11 => format!("48,{a}"),
-            13 | 14 => format!("{},{a},{b},{c}", op - 4),
-            15 | 16 | 20 => format!("{},{a},{b},{}", if op == 20 { 41 } else { op - 4 }, k(x)?),
-            17 | 18 => format!("{},{a},{b},{}", op - 4, c as u16 + 1),
-            21 | 87 => format!("18,{a},{},{}", b as i16 - 1, c as i16 - 1),
-            22 => format!("20,{a},{}", b as i16 - 1),
-            23 | 24 => format!("21,{target}"),
-            25 | 26 => format!("{},{a},{target}", op - 2),
-            27..=32 => format!(
-                "{},{a},{x},{target}",
-                [25, 28, 27, 26, 30, 29][(op - 27) as usize]
-            ),
-            33..=38 => format!("{},{a},{b},{c}", op - 2),
-            45 | 46 => format!("{},{a},{b},{c}", op + 8),
-            49 => format!("37,{a},{b},{c}"),
-            50..=52 => format!("{},{a},{b}", op - 12),
-            53 => format!("15,{a},{x}"),
-            54 => format!("44,{a},{}", k(d as usize)?),
-            55 => format!("16,{a},{b},{},{x}", c as i16 - 1),
-            56 | 57 => format!("{},{a},{target}", op - 14),
-            58 => format!("51,{a},{target},{}", x & 255),
-            59 | 61 | 76 => format!("50,{a},{target}"),
-            63 => format!("49,{a},{}", b as i16 - 1),
-            67 => format!("21,{target}"),
-            81 => format!("52,{a},{b},{c}"),
-            _ => return Err(format!("unsupported opcode {op} at word {pc}")),
-        };
-        write!(out, "{{{args}}},").unwrap();
+                39..=44 | 47 | 48 | 82 => format!("60,{a},{b},{op},{}", k(c as usize)?),
+                71 | 72 => format!("61,{a},{c},{op},{}", k(b as usize)?),
+                77..=80 => {
+                    let value = match op {
+                        77 => "nil",
+                        78 if x & 1 == 0 => "false",
+                        78 => "true",
+                        _ => k(x & 0xffffff)?,
+                    };
+                    format!("62,{a},{target},{},{value}", x >> 31)
+                }
+                2 => format!("2,{a}"),
+                3 => format!("3,{a},{b},{target}"),
+                4 => format!("4,{a},{d}"),
+                5 | 66 => format!("5,{a},{}", k(if op == 5 { d as usize } else { x })?),
+                6 => format!("6,{a},{b}"),
+                7 | 8 => format!("{op},{a},{}", k(x)?),
+                9 | 10 => format!("{},{a},{b}", op + 36),
+                11 => format!("48,{a}"),
+                13 | 14 => format!("{},{a},{b},{c}", op - 4),
+                15 | 16 => format!("{},{a},{b},{}", op - 4, k(x)?),
+                20 => {
+                    let key = k(x)?;
+                    let name = String::from_utf8(super::decode(key)?)
+                        .map_err(|_| "invalid method name")?;
+                    if name.is_empty()
+                        || !name.bytes().enumerate().all(|(i, ch)| {
+                            ch == b'_' || ch.is_ascii_alphabetic() || (i > 0 && ch.is_ascii_digit())
+                        })
+                    {
+                        return Err("invalid method identifier".into());
+                    }
+                    format!("41,{a},{b},{key},function(obj: any, ...) return obj:{name}(...) end")
+                }
+                17 | 18 => format!("{},{a},{b},{}", op - 4, c as u16 + 1),
+                21 | 87 => format!("18,{a},{},{}", b as i16 - 1, c as i16 - 1),
+                22 => format!("20,{a},{}", b as i16 - 1),
+                23 | 24 => format!("21,{target}"),
+                25 | 26 => format!("{},{a},{target}", op - 2),
+                27..=32 => format!(
+                    "{},{a},{x},{target}",
+                    [25, 28, 27, 26, 30, 29][(op - 27) as usize]
+                ),
+                33..=38 => format!("{},{a},{b},{c}", op - 2),
+                45 | 46 => format!("{},{a},{b},{c}", op + 8),
+                49 => format!("37,{a},{b},{c}"),
+                50..=52 => format!("{},{a},{b}", op - 12),
+                53 if x == 0 && (1..=10).contains(&b) => {
+                    let mut table = String::from("{");
+                    for i in 1..=(1usize << (b - 1)) {
+                        write!(table, "[-{i}]=true,").unwrap();
+                    }
+                    table.push('}');
+                    format!("15,{a},0,{table}")
+                }
+                53 => format!("15,{a},{x}"),
+                54 => format!("44,{a},{}", k(d as usize)?),
+                55 => format!("16,{a},{b},{},{x}", c as i16 - 1),
+                56 | 57 => format!("{},{a},{target}", op - 14),
+                58 => format!("51,{a},{target},{}", x & 255),
+                59 | 61 | 76 => format!("50,{a},{target}"),
+                63 if group.len() == 2 => format!("63,{},{}", group[1].a, a - group[1].a),
+                63 => format!("49,{a},{}", b as i16 - 1),
+                67 => format!("21,{target}"),
+                81 => format!("52,{a},{b},{c}"),
+                _ => return Err(format!("unsupported opcode {op} at word {pc}")),
+            };
+            writeln!(out, "t[{}]={{{args}}}", pcs[&pc]).unwrap();
+        }
+        out.push_str("end\nfill(block)\nend\n");
     }
-    out.push_str("},\n");
-    Ok(())
+    Ok(name)
 }
 
-fn translate(data: &[u8]) -> Result<String> {
+fn translate(data: &[u8], debug_names: bool) -> Result<String> {
     let mut r = Reader(data);
     if r.take(2)? != [14, 3] {
         return Err("expected Luau 0.750 bytecode v14".into());
@@ -309,31 +374,56 @@ fn translate(data: &[u8]) -> Result<String> {
         r.var()?;
     }
     let n = r.var()?;
-    let mut program = String::from("{\n");
+    let mut program = String::from("{}\n");
+    let mut named = String::new();
+    let template = include_str!("../runtime/whole_vm.luau");
+    let body = include_str!("../runtime/frame.luau");
     for i in 0..n {
-        write!(program, "[{i}]=").unwrap();
-        proto(&mut Reader(r.block()?), &strings, &mut program)
+        program.push_str("do local block: any = ");
+        let name = proto(&mut Reader(r.block()?), &strings, &mut program)
             .map_err(|e| format!("function {i}: {e}"))?;
+        if debug_names && name != 0 {
+            let id = String::from_utf8(super::decode(constant(&strings, name)?)?)
+                .map_err(|_| "invalid debug name")?;
+            if !id.is_empty()
+                && id.bytes().enumerate().all(|(i, ch)| {
+                    ch == b'_' || ch.is_ascii_alphabetic() || (i > 0 && ch.is_ascii_digit())
+                })
+                && full_moon::parse(&format!("function t.{id}() end")).is_ok()
+            {
+                writeln!(named,"if proto == {i} then\nlocal t: any = {{}}\nfunction t.{id}(...): ...any\n{body}\nend\nreturn t.{id}\nend").unwrap();
+            }
+        }
+        writeln!(program, "program[{i}]=block end").unwrap();
     }
-    program.push('}');
     let main = r.var()?;
     if main >= n || !r.0.is_empty() {
         return Err("invalid program boundary".into());
     }
-    Ok(include_str!("../runtime/whole_vm.luau")
-        .replace("__MAIN__", &main.to_string())
+    // Run the entry prototype in the chunk's existing frame. An extra wrapper
+    // changes getfenv levels and Luau's observable recursion limit.
+    let root = format!("local proto, up = {main}, {{}}\n{body}");
+    Ok(template
+        .replace("-- FRAME_BODY", body)
+        .replace("-- NAMED_FRAMES", &named)
+        .replace("-- ROOT_FRAME", &root)
         .replace("__PROGRAM__", &program))
 }
-pub fn compile(compiler: &str, input: &str, optimization: &str) -> Result<String> {
+pub fn compile(
+    compiler: &str,
+    input: &str,
+    optimization: &str,
+    debug_names: bool,
+) -> Result<String> {
     let result = Command::new(compiler)
-        .args(["--binary", optimization, "-g0"])
+        .args(["--binary", optimization, "-g1"])
         .arg(std::path::absolute(input).map_err(|e| e.to_string())?)
         .output()
         .map_err(|e| format!("{compiler}: {e}"))?;
     if !result.status.success() {
         return Err(String::from_utf8_lossy(&result.stderr).into_owned());
     }
-    translate(&result.stdout)
+    translate(&result.stdout, debug_names)
 }
 #[cfg(test)]
 mod tests {
@@ -346,7 +436,7 @@ mod tests {
             &[13, 3],
             &[14, 3, 255, 255, 255, 255, 255],
         ] {
-            assert!(translate(bytes).is_err())
+            assert!(translate(bytes, false).is_err())
         }
     }
     #[test]
