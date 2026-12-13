@@ -44,6 +44,17 @@ fn constant(pool: &[String], i: usize) -> Result<&str> {
         .map(String::as_str)
         .ok_or_else(|| format!("invalid constant {i}"))
 }
+fn numeric_literal(n: f64) -> String {
+    if n.is_nan() {
+        "(0/0)".into()
+    } else if n == f64::INFINITY {
+        "(1/0)".into()
+    } else if n == f64::NEG_INFINITY {
+        "(-1/0)".into()
+    } else {
+        format!("{n:?}")
+    }
+}
 fn constants(r: &mut Reader, strings: &[String]) -> Result<Vec<String>> {
     let mut pool = Vec::new();
     for _ in 0..r.var()? {
@@ -51,17 +62,21 @@ fn constants(r: &mut Reader, strings: &[String]) -> Result<Vec<String>> {
         let value = match tag {
             0 => "nil".into(),
             1 => (r.byte()? != 0).to_string(),
-            2 => {
-                let n = f64::from_le_bytes(r.take(8)?.try_into().unwrap());
-                if n.is_nan() {
-                    "(0/0)".into()
-                } else if n == f64::INFINITY {
-                    "(1/0)".into()
-                } else if n == f64::NEG_INFINITY {
-                    "(-1/0)".into()
-                } else {
-                    format!("{n:?}")
+            2 => numeric_literal(f64::from_le_bytes(r.take(8)?.try_into().unwrap())),
+            7 | 11 => {
+                // Both formats store four lanes. The Roblox/CLI target has three.
+                let mut xyz = Vec::new();
+                for lane in 0..4 {
+                    let n = if tag == 7 {
+                        f32::from_bits(r.word()?) as f64
+                    } else {
+                        f64::from_le_bytes(r.take(8)?.try_into().unwrap())
+                    };
+                    if lane < 3 {
+                        xyz.push(numeric_literal(n));
+                    }
                 }
+                format!("vector.create({})", xyz.join(","))
             }
             3 => constant(strings, r.var()?)?.to_owned(),
             4 => {
@@ -116,11 +131,18 @@ fn read_code(code: &[u8]) -> Result<Vec<Instruction>> {
             67 => Some(pc + 1 + ((word as i32) >> 8) as i64),
             _ => None,
         };
-        let x = if matches!(op, 7 | 8 | 12 | 15 | 16 | 20 | 27..=32 | 53 | 55 | 58 | 60 | 66 | 74 | 75 | 77..=80 | 87)
+        let x = if matches!(op, 7 | 8 | 12 | 15 | 16 | 20 | 27..=32 | 53 | 55 | 58 | 60 | 66 | 74 | 75 | 77..=80 | 83..=88 | 90 | 91 | 93 | 94)
         {
             words.word()? as usize
         } else {
             0
+        };
+        // The upper half of userdata AUX is a native lookup cache, not a key.
+        let (op, x) = match op {
+            83 => (15, x & 0xffff),
+            84 => (16, x & 0xffff),
+            85 => (20, x & 0xffff),
+            _ => (op, x),
         };
         result.push(Instruction {
             pc,
@@ -262,7 +284,7 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> 
                     } else {
                         k(d as usize)?.to_owned()
                     };
-                    let mut args = format!("56,{a},{child}");
+                    let mut args = format!("{},{a},{child}", if op == 64 { 65 } else { 56 });
                     for capture in &group[1..] {
                         if capture.a > 2 {
                             return Err("invalid capture".into());
@@ -437,6 +459,31 @@ mod tests {
             &[14, 3, 255, 255, 255, 255, 255],
         ] {
             assert!(translate(bytes, false).is_err())
+        }
+    }
+    #[test]
+    fn vector_widths_and_alignment() {
+        for tag in [7, 11] {
+            let mut bytes = vec![2, tag];
+            for n in [1.25f64, -4.0, 9.0, 64.0] {
+                if tag == 7 {
+                    bytes.extend((n as f32).to_le_bytes())
+                } else {
+                    bytes.extend(n.to_le_bytes())
+                }
+            }
+            bytes.extend([1, 1]);
+            assert_eq!(
+                constants(&mut Reader(&bytes), &[]).unwrap(),
+                ["vector.create(1.25,-4.0,9.0)", "true"]
+            );
+        }
+    }
+    #[test]
+    fn userdata_cached_keys() {
+        for (native, portable) in [(83, 15), (84, 16), (85, 20)] {
+            let code = read_code(&[native, 1, 2, 3, 42, 1, 255, 255, 22, 0, 1, 0]).unwrap();
+            assert_eq!((code[0].op, code[0].x, code[1].pc), (portable, 298, 3));
         }
     }
     #[test]

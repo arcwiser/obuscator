@@ -16,9 +16,10 @@ try {
     if (!$files.Count) { throw 'No test fixtures found' }
     foreach ($file in $files) {
         $source = $file.FullName
-        $expected = & $luau $source
-        if ($LASTEXITCODE -ne 0) { throw "Source failed to run $source" }
         foreach ($mode in 'source','vm','O1','O2') {
+            $level = @{source='-O1'; vm='-O0'; O1='-O1'; O2='-O2'}[$mode]
+            $expected = & $luau $level $source
+            if ($LASTEXITCODE -ne 0) { throw "Source failed to run $source ($level)" }
             $output = "target/$($file.BaseName).$mode.luau"
             Write-Output "$source ($mode)"
             $flags = @()

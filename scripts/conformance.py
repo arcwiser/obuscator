@@ -35,7 +35,7 @@ def normalized(name, data):
 def check(name, level):
     source = SUITE / (name + ".luau")
     output = ROOT / "target" / (name + level + ".conformance.luau")
-    original = run(LUAU, source)
+    original = run(LUAU, level, source)
     if original.returncode:
         return "host", original.stderr
     build = run(EXE, source, output, "--vm", level, "--seed", "77")

@@ -41,10 +41,15 @@ while true do
         for index = 0, size - 1 do
             registers[a][ins[5] + index] = registers[b + index]
         end
-    elseif op == 56 then
+    elseif op == 56 or op == 65 then
         local child = b
+        local environment = envOf(1)
+        if op == 65 and reusable(templates[child], ins, registers, up, environment) then
+            registers[a] = templates[child].fn
+            continue
+        end
         local captures: any = {}
-        registers[a] = bindEnv(make(child, captures), envOf(1))
+        registers[a] = bindEnv(make(child, captures), environment)
         for pos = 4, #ins do
             local n = pos - 4
             local kind, slot = ins[pos] // 256, ins[pos] % 256
@@ -57,6 +62,9 @@ while true do
                 captures[n] = up[slot]
             end
 
+        end
+        if op == 65 and not templates[child] then
+            templates[child] = {fn = registers[a], cells = captures}
         end
     elseif op == 57 then
         local f = registers[a]

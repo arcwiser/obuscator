@@ -22,7 +22,7 @@ Each push to main runs source mode and all three VM optimization levels on Windo
 
 Run `cargo test --locked` for Rust tests and `.\scripts\test.ps1` with the Windows tools for compilation, analysis and output comparisons across both modes.
 
-VM mode reads Luau 0.750 binary bytecode version 14 at optimization levels `-O0` (default), `-O1`, and `-O2`. Other compiler formats are rejected. Unsupported instructions cause errors. Stack inspection, protected iterators, userdata methods and debug information may differ. Test scripts in Studio before shipping. The automated suite runs standalone Luau.
+VM mode reads Luau 0.750 binary bytecode version 14 at optimization levels `-O0` (default), `-O1`, and `-O2`. Other compiler formats are rejected. VM mode handles three-component vector constants and cached userdata keys. Optimized builds can reuse function objects, so compare the output with an original compiled at the same optimization level. The CLI rejects unsupported bytecode. Experimental class instructions, coverage probes, debugger breaks, runtime prototype guards and native dispatch are outside the supported instruction set. Stack inspection, protected iterators, userdata methods and debug information may differ. Test scripts in Studio before shipping. The automated suite runs standalone Luau.
 
 ## Independent recovery test
 
