@@ -22,3 +22,9 @@ Each push to main runs both modes on Windows. Successful runs publish the execut
 Run `cargo test --locked` for Rust tests and `.\scripts\test.ps1` with the Windows tools for compilation, analysis and output comparisons across both modes.
 
 VM mode reads Luau 0.750 binary bytecode version 14 at optimization level zero. Other compiler formats are rejected. Unsupported instructions cause errors. Stack inspection, protected iterators, userdata methods and debug information may differ. Test scripts in Studio before shipping. The automated suite runs standalone Luau.
+
+## Independent recovery test
+
+The register VM combines a constant load and arithmetic into one instruction when a branch cannot enter the pair. It also embeds capture descriptors in closure instructions and specializes small calls. The translator resolves branch destinations after grouping instructions.
+
+Two reviewers were each given only the generated version of a small stateful module, one before and one after this change. Both recovered its behavior. The test script replays the final reconstruction against the original and freshly generated code for 10,000 state transitions. This checks equivalence on that sample. It does not measure the difficulty of reverse engineering future builds. Anyone receiving the generated script also receives the interpreter. Keep authoritative balance changes and validation in server-only code.

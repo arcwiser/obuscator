@@ -38,25 +38,42 @@ local function run(proto: number, up: any, ...): ...any
             for index = 0, size - 1 do
                 registers[a][ins[5] + index] = registers[b + index]
             end
-        elseif op == 17 then
+        elseif op == 56 then
             local child = b
             local captures: any = {}
             registers[a] = function(...) return run(child, captures, ...) end
-            local n = 0
-            while instructions[pc] and instructions[pc][1] == 47 do
-                local kind, slot = instructions[pc][2], instructions[pc][3]
-                if kind == 1 then
+            for pos = 4, #ins do
+                local n = pos - 4
+                local kind, slot = ins[pos] // 256, ins[pos] % 256
+                if kind == 0 then
                     captures[n] = {{registers[slot]},1}
-                elseif kind == 2 then
+                elseif kind == 1 then
                     open[slot] = open[slot] or {registers,slot}
                     captures[n] = open[slot]
                 else
                     captures[n] = up[slot]
                 end
-                pc += 1
-                n += 1
+
             end
-        elseif op == 18 or op == 19 then
+        elseif op == 57 then
+            local f = registers[a]
+            local value
+            if b == 0 then value = f()
+            elseif b == 1 then value = f(registers[a+1])
+            elseif b == 2 then value = f(registers[a+1], registers[a+2])
+            else value = f(registers[a+1], registers[a+2], registers[a+3]) end
+            if c == 1 then registers[a] = value end
+            top = a+c-1
+        elseif op == 55 then
+            registers[a] = b
+            local lhs, rhs, action = registers[ins[5]], registers[ins[6]], ins[7]
+            if action == 0 then registers[c] = lhs + rhs
+            elseif action == 1 then registers[c] = lhs - rhs
+            elseif action == 2 then registers[c] = lhs * rhs
+            elseif action == 3 then registers[c] = lhs / rhs
+            elseif action == 4 then registers[c] = lhs % rhs
+            else registers[c] = lhs ^ rhs end
+        elseif op == 18 then
             local count = if b == -1 then top - a else b
             local argv = table.create(count)
             for index = 1, count do argv[index] = registers[a + index] end

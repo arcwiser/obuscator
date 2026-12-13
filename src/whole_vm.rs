@@ -80,6 +80,50 @@ fn constants(r: &mut Reader, strings: &[String]) -> Result<Vec<String>> {
     }
     Ok(pool)
 }
+// PC offsets in Luau count 32-bit words, including auxiliary data. Our
+// instructions can consume several words, so resolve branches in a second pass.
+struct Instruction {
+    pc: i64,
+    op: u8,
+    a: u8,
+    b: u8,
+    c: u8,
+    d: i32,
+    x: usize,
+    branch: Option<i64>,
+}
+fn read_code(code: &[u8]) -> Result<Vec<Instruction>> {
+    let mut words = Reader(code);
+    let mut result = Vec::new();
+    while !words.0.is_empty() {
+        let pc = ((code.len() - words.0.len()) / 4) as i64 + 1;
+        let word = words.word()?;
+        let [op, a, b, c] = word.to_le_bytes();
+        let d = (word as i32) >> 16;
+        let branch = match op {
+            3 => Some(pc + 1 + c as i64),
+            23..=32 | 56..=59 | 61 | 76 => Some(pc + 1 + d as i64),
+            67 => Some(pc + 1 + ((word as i32) >> 8) as i64),
+            _ => None,
+        };
+        let x = if matches!(op, 7 | 8 | 15 | 16 | 20 | 27..=32 | 53 | 55 | 58 | 66 | 87) {
+            words.word()? as usize
+        } else {
+            0
+        };
+        result.push(Instruction {
+            pc,
+            op,
+            a,
+            b,
+            c,
+            d,
+            x,
+            branch,
+        });
+    }
+    Ok(result)
+}
 fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<()> {
     let params = r.take(5)?[1];
     r.block()?; // type information
@@ -88,21 +132,82 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<()> {
     let pool = constants(r, strings)?;
     let children = (0..r.var()?).map(|_| r.var()).collect::<Result<Vec<_>>>()?;
     write!(out, "{{[0]={params},").unwrap();
-    let mut words = Reader(code);
-    // Keep word offsets stable by emitting a NOP for each auxiliary word.
-    while !words.0.is_empty() {
-        let pc = (size - words.0.len() / 4) as i64 + 1;
-        let word = words.word()?;
-        let [op, a, b, c] = word.to_le_bytes();
-        let d = (word as i32) >> 16;
-        let target = pc + 1 + d as i64;
-        let aux = matches!(op, 7 | 8 | 15 | 16 | 20 | 27..=32 | 53 | 55 | 58 | 66 | 87);
-        let x = if aux { words.word()? as usize } else { 0 };
+    let instructions = read_code(code)?;
+    let targets: std::collections::HashSet<_> =
+        instructions.iter().filter_map(|i| i.branch).collect();
+    let mut pcs = std::collections::HashMap::new();
+    let mut groups = Vec::new();
+    let mut index = 0;
+    while index < instructions.len() {
+        let i = &instructions[index];
+        pcs.insert(i.pc, groups.len() + 1);
+        let start = index;
+        index += 1;
+        if i.op == 19 || i.op == 64 {
+            while index < instructions.len() && instructions[index].op == 70 {
+                index += 1;
+            }
+        } else if i.op == 5
+            && let Some(next) = instructions.get(index)
+            && !targets.contains(&next.pc)
+            && matches!(next.op, 33..=38)
+            && (next.b == i.a || next.c == i.a)
+        {
+            index += 1;
+        }
+        groups.push(&instructions[start..index]);
+    }
+    for group in groups {
+        let Instruction {
+            op,
+            a,
+            b,
+            c,
+            d,
+            x,
+            branch,
+            pc,
+        } = group[0];
+        let target = match branch {
+            Some(dest) => *pcs
+                .get(&dest)
+                .ok_or_else(|| format!("invalid branch target {dest}"))?,
+            None => 0,
+        };
         let k = |i| constant(&pool, i);
         let args = match op {
+            5 if group.len() == 2 => {
+                let math = &group[1];
+                format!(
+                    "55,{a},{},{},{},{},{}",
+                    k(d as usize)?,
+                    math.a,
+                    math.b,
+                    math.c,
+                    math.op - 33
+                )
+            }
+            19 | 64 => {
+                let child = if op == 19 {
+                    children.get(d as usize).ok_or("invalid child")?.to_string()
+                } else {
+                    k(d as usize)?.to_owned()
+                };
+                let mut args = format!("56,{a},{child}");
+                for capture in &group[1..] {
+                    if capture.a > 2 {
+                        return Err("invalid capture".into());
+                    }
+                    write!(args, ",{}", capture.a as u16 * 256 + capture.b as u16).unwrap();
+                }
+                args
+            }
+            21 | 87 if (1..=4).contains(&b) && (1..=2).contains(&c) => {
+                format!("57,{a},{},{}", b - 1, c - 1)
+            }
             0 | 65 => "1".into(),
             2 => format!("2,{a}"),
-            3 => format!("3,{a},{b},{}", pc + 1 + c as i64),
+            3 => format!("3,{a},{b},{target}"),
             4 => format!("4,{a},{d}"),
             5 | 66 => format!("5,{a},{}", k(if op == 5 { d as usize } else { x })?),
             6 => format!("6,{a},{b}"),
@@ -112,10 +217,6 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<()> {
             13 | 14 => format!("{},{a},{b},{c}", op - 4),
             15 | 16 | 20 => format!("{},{a},{b},{}", if op == 20 { 41 } else { op - 4 }, k(x)?),
             17 | 18 => format!("{},{a},{b},{}", op - 4, c as u16 + 1),
-            19 => format!(
-                "17,{a},{}",
-                children.get(d as usize).ok_or("invalid child")?
-            ),
             21 | 87 => format!("18,{a},{},{}", b as i16 - 1, c as i16 - 1),
             22 => format!("20,{a},{}", b as i16 - 1),
             23 | 24 => format!("21,{target}"),
@@ -135,16 +236,11 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<()> {
             58 => format!("51,{a},{target},{}", x & 255),
             59 | 61 | 76 => format!("50,{a},{target}"),
             63 => format!("49,{a},{}", b as i16 - 1),
-            64 => format!("17,{a},{}", k(d as usize)?),
-            67 => format!("21,{}", pc + 1 + ((word as i32) >> 8) as i64),
-            70 => format!("47,{},{b}", a + 1),
+            67 => format!("21,{target}"),
             81 => format!("52,{a},{b},{c}"),
             _ => return Err(format!("unsupported opcode {op} at word {pc}")),
         };
         write!(out, "{{{args}}},").unwrap();
-        if aux {
-            out.push_str("{1},")
-        }
     }
     out.push_str("},\n");
     Ok(())

@@ -36,5 +36,9 @@ try {
             }
         }
     }
+    & ./target/release/luau_obfuscator.exe tests/recovery/original.luau target/recovery.luau --vm --compiler $compiler
+    if ($LASTEXITCODE -ne 0) { throw 'Recovery example failed to compile' }
+    & $luau tests/recovery/check.luau
+    if ($LASTEXITCODE -ne 0) { throw 'Recovery comparison failed' }
     Write-Output 'Rust tests, Luau compilation, type analysis, and runtime comparison passed.'
 } finally { Pop-Location }
