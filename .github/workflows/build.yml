@@ -1,0 +1,31 @@
+name: Test and publish
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install verified Luau tools
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://github.com/luau-lang/luau/releases/download/0.750/luau-windows.zip -OutFile luau.zip
+          if ((Get-FileHash luau.zip).Hash -ne '9B89613725CF6C665020F0BDB3FEEE5C9DBC7884AEC78DB92A38B7BC3419DBA4') { throw 'Unexpected archive' }
+          Expand-Archive luau.zip tools/luau
+      - run: rustup toolchain install 1.100.0 --profile minimal
+      - run: rustup override set 1.100.0
+      - run: ./scripts/test.ps1
+      - run: cargo build --release --locked
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
+        with:
+          name: luau-obfuscator-windows
+          path: target/release/luau_obfuscator.exe
+          if-no-files-found: error
