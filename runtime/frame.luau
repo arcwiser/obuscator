@@ -104,6 +104,18 @@ while true do
     elseif op == 77 then registers[a] = c / registers[b]
     elseif op == 62 then
         if (registers[a] == ins[5]) ~= (c == 1) then pc = b end
+    elseif op == 82 then
+        -- Resolve the import after the producer runs. Keep its full result
+        -- list on the Luau stack, including nils and very large argument lists.
+        local last = if b == -1 then top else a+b
+        local function forward(...)
+            local consumer = envOf(2)[ins[6]]
+            if a == c+2 then return consumer(registers[c+1], ...) end
+            return consumer(registers[c+1], registers[c+2], ...)
+        end
+        local results = lib.pack(forward(registers[a](lib.unpack(registers, a+1, last))))
+        lib.move(results, 1, ins[5], c, registers)
+        top = c+ins[5]-1
     elseif op == 58 then
         local last = if b == -1 then top else a+b
         local wanted = ins[5]
@@ -117,6 +129,16 @@ while true do
         end
         lib.move(results, 1, wanted, c, registers)
         top = c+wanted-1
+    elseif op == 81 then
+        -- Let native assignment discard surplus results and pad missing slots.
+        local last = if b == -1 then top else a+b
+        local f = registers[a]
+        if c == 0 then f(lib.unpack(registers, a+1, last))
+        elseif c == 1 then registers[a] = f(lib.unpack(registers, a+1, last))
+        elseif c == 2 then registers[a], registers[a+1] = f(lib.unpack(registers, a+1, last))
+        elseif c == 3 then registers[a], registers[a+1], registers[a+2] = f(lib.unpack(registers, a+1, last))
+        else registers[a], registers[a+1], registers[a+2], registers[a+3] = f(lib.unpack(registers, a+1, last)) end
+        top = a+c-1
     elseif op == 18 then
         local count = if b == -1 then top - a else b
         local results = lib.pack(registers[a](lib.unpack(registers, a+1, a+count)))

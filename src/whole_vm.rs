@@ -231,6 +231,23 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> 
             // The consumer takes every producer result, possibly after up to two
             // fixed arguments. Forward on the host stack, including nil holes.
             index += 1;
+        } else if matches!(i.op, 21 | 87)
+            && i.c == 0
+            && let Some([hint, import, call]) = instructions.get(index..index + 3)
+            && hint.op == 89
+            && import.op == 12
+            && import.x >> 30 == 1
+            && import.a == call.a
+            && matches!(call.op, 21 | 87)
+            && call.b == 0
+            && call.c != 0
+            && matches!(i.a.checked_sub(call.a), Some(2 | 3))
+            && [hint, import, call]
+                .iter()
+                .all(|ins| !targets.contains(&ins.pc))
+        {
+            // FASTPCALL and a single global import separate the two calls.
+            index += 3;
         } else if i.op == 4
             && let Some(next) = instructions.get(index)
             && next.op == 22
@@ -272,6 +289,11 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> 
             };
             let k = |i| constant(&pool, i);
             let args = match op {
+                21 | 87 if group.len() == 4 => {
+                    let call = &group[3];
+                    let name = k((group[2].x >> 20) & 1023)?;
+                    format!("82,{a},{},{},{},{name}", b as i16 - 1, call.a, call.c - 1)
+                }
                 21 | 87 if group.len() == 2 && group[1].op == 22 => {
                     format!("64,{a},{}", b as i16 - 1)
                 }
@@ -368,6 +390,9 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> 
                     format!("41,{a},{b},{key},function(obj: any, ...) return obj:{name}(...) end")
                 }
                 17 | 18 => format!("{},{a},{b},{}", op - 4, c as u16 + 1),
+                21 | 87 if (1..=5).contains(&c) => {
+                    format!("81,{a},{},{}", b as i16 - 1, c - 1)
+                }
                 21 | 87 => format!("18,{a},{},{}", b as i16 - 1, c as i16 - 1),
                 22 => format!("20,{a},{}", b as i16 - 1),
                 23 | 24 => format!("21,{target}"),
