@@ -195,6 +195,18 @@ while true do
                 open[slot] = nil
             end
         end
+    elseif op == 78 then
+        -- Fixed-width assignments truncate extra arguments and pad with nil.
+        -- Keep top unchanged, as with a fixed-width GETVARARGS.
+        if c == 0 then
+            if b == 1 then registers[a] = ...
+            elseif b == 2 then registers[a], registers[a+1] = ...
+            elseif b == 3 then registers[a], registers[a+1], registers[a+2] = ...
+            else registers[a], registers[a+1], registers[a+2], registers[a+3] = ... end
+        elseif b == 1 then registers[a] = pick(c+1, ...)
+        elseif b == 2 then registers[a], registers[a+1] = pick(c+1, ...)
+        elseif b == 3 then registers[a], registers[a+1], registers[a+2] = pick(c+1, ...)
+        else registers[a], registers[a+1], registers[a+2], registers[a+3] = pick(c+1, ...) end
     elseif op == 49 then
         local fixed = instructions[0]
         if b == -1 then

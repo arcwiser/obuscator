@@ -395,6 +395,7 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> 
                 58 => format!("51,{a},{target},{}", x & 255),
                 59 | 61 | 76 => format!("50,{a},{target}"),
                 63 if group.len() == 2 => format!("63,{},{}", group[1].a, a - group[1].a),
+                63 if (2..=5).contains(&b) => format!("78,{a},{},{params}", b - 1),
                 63 => format!("49,{a},{}", b as i16 - 1),
                 67 => format!("21,{target}"),
                 81 => format!("52,{a},{b},{c}"),
