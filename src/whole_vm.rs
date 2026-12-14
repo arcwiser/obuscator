@@ -19,6 +19,9 @@ impl<'a> Reader<'a> {
         let mut n = 0;
         for i in 0..5 {
             let v = self.byte()?;
+            if i == 4 && v > 0x0f {
+                return Err("oversized bytecode field".into());
+            }
             n |= ((v & 127) as usize) << (7 * i);
             if v < 128 {
                 return Ok(n);
@@ -182,7 +185,7 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> 
     let params = r.take(5)?[1];
     r.block()?; // type information
     let size = r.var()?;
-    let code = r.take(size * 4)?;
+    let code = r.take(size.checked_mul(4).ok_or("instruction size overflow")?)?;
     let pool = constants(r, strings)?;
     let children = (0..r.var()?).map(|_| r.var()).collect::<Result<Vec<_>>>()?;
     writeln!(out, "{{[0]={params}}}").unwrap();
@@ -227,6 +230,15 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> 
         {
             // The consumer takes every producer result, possibly after up to two
             // fixed arguments. Forward on the host stack, including nil holes.
+            index += 1;
+        } else if i.op == 4
+            && let Some(next) = instructions.get(index)
+            && next.op == 22
+            && next.a == i.a
+            && next.b == 2
+            && !targets.contains(&next.pc)
+        {
+            // LOADN followed by a single-result RETURN.
             index += 1;
         } else if i.op == 5
             && let Some(next) = instructions.get(index)
@@ -322,6 +334,7 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> 
                 }
                 2 => format!("2,{a}"),
                 3 => format!("3,{a},{b},{target}"),
+                4 if group.len() == 2 => format!("66,{a},{d}"),
                 4 => format!("4,{a},{d}"),
                 5 | 66 => format!("5,{a},{}", k(if op == 5 { d as usize } else { x })?),
                 6 => format!("6,{a},{b}"),
@@ -450,6 +463,32 @@ pub fn compile(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn bytecode_field_width() {
+        let mut r = Reader(&[255, 255, 255, 255, 15, 42]);
+        assert_eq!(r.var().unwrap(), u32::MAX as usize);
+        assert_eq!(r.byte().unwrap(), 42);
+        assert!(Reader(&[128, 128, 128, 128, 16]).var().is_err());
+    }
+
+    #[test]
+    fn immediate_return_respects_branch_targets() {
+        fn emit(words: &[[u8; 4]]) -> String {
+            let mut bytes = vec![2, 0, 0, 0, 0, 0, words.len() as u8];
+            bytes.extend_from_slice(words.as_flattened());
+            bytes.extend([0; 5]); // constants, children, line, name, line info
+            let mut out = String::new();
+            proto(&mut Reader(&bytes), &[], &mut out).unwrap();
+            out
+        }
+        let load = [4, 1, 255, 255];
+        let ret = [22, 1, 2, 0];
+        assert!(emit(&[load, ret]).contains("t[1]={66,1,-1}"));
+        assert!(emit(&[[23, 0, 1, 0], load, ret]).contains("t[3]={20,1,1}"));
+        assert!(!emit(&[load, [22, 0, 2, 0]]).contains("{66,"));
+        assert!(!emit(&[load, [22, 1, 3, 0]]).contains("{66,"));
+    }
+
     #[test]
     fn invalid_bytecode() {
         for bytes in [

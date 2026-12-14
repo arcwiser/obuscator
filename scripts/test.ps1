@@ -31,10 +31,12 @@ try {
             if ($LASTEXITCODE -ne 0) { throw 'Generated Luau failed to compile' }
             & $analyzer $output
             if ($LASTEXITCODE -ne 0) { throw 'Generated Luau failed type analysis' }
-            $actual = & $luau $output
-            if ($LASTEXITCODE -ne 0) { throw 'Generated Luau failed to run' }
-            if (($expected -join "`n") -cne ($actual -join "`n")) {
-                throw "Runtime mismatch. Expected $expected. Actual $actual"
+            foreach ($execution in '-O1','--codegen') {
+                $actual = & $luau $execution $output
+                if ($LASTEXITCODE -ne 0) { throw "Generated Luau failed to run ($execution) $output" }
+                if (($expected -join "`n") -cne ($actual -join "`n")) {
+                    throw "Runtime mismatch ($execution) $output. Expected $expected. Actual $actual"
+                }
             }
         }
     }

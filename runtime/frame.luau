@@ -19,6 +19,7 @@ while true do
     elseif op == 2 then registers[a] = nil
     elseif op == 3 then registers[a] = b ~= 0; pc = c
     elseif op == 4 or op == 5 then registers[a] = b
+    elseif op == 66 then registers[a] = b; return b
     elseif op == 6 then registers[a] = registers[b]
     elseif op == 7 then registers[a] = envOf(1)[b]
     elseif op == 8 then envOf(1)[b] = registers[a]
@@ -211,12 +212,16 @@ while true do
         local obj = registers[a]
         if kindOf(obj) ~= "function" then
             local mt: any = metaOf(obj)
-            if kindOf(mt) == "table" and mt.__iter then
-                registers[a], registers[a+1], registers[a+2] = mt.__iter(obj)
-            elseif kindOf(obj) == "table" and not (mt and mt.__call) then
+            -- Metamethod lookup bypasses __index. Only nil means absent.
+            local hasMeta = kindOf(mt) == "table"
+            local iter: any = if hasMeta then rawField(mt, "__iter") else nil
+            if iter ~= nil then
+                registers[a], registers[a+1], registers[a+2] = iter(obj)
+            elseif not hasMeta or rawField(mt, "__call") == nil then
+                if kindOf(obj) ~= "table" then
+                    fail("attempt to iterate over a " .. kindOf(obj) .. " value")
+                end
                 registers[a], registers[a+1], registers[a+2] = iterate, obj, nil
-            elseif kindOf(mt) ~= "table" or not mt.__call then
-                fail("attempt to iterate over a " .. kindOf(obj) .. " value")
             end
         end
         pc = b
