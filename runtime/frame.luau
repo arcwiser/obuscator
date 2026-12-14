@@ -199,14 +199,12 @@ while true do
         registers[a] = if kindOf(receiver) == "userdata" then ins[5] else receiver[c]
         registers[a + 1] = receiver
     elseif op == 42 then
-        for slot = a, a+2 do
-            if kindOf(registers[slot]) ~= "number" then
-                local value = numeric(registers[slot])
-                if value == nil then fail("numeric for loop requires numbers") end
-                registers[slot] = value
-            end
-        end
         local limit, step, index = registers[a], registers[a + 1], registers[a + 2]
+        -- Luau validates in source order, which differs from register order.
+        if kindOf(index) ~= "number" then index = loopNumber(index, "initial value", c) end
+        if kindOf(limit) ~= "number" then limit = loopNumber(limit, "limit", c) end
+        if kindOf(step) ~= "number" then step = loopNumber(step, "step", c) end
+        registers[a], registers[a + 1], registers[a + 2] = limit, step, index
         if not (if step > 0 then index <= limit else index >= limit) then pc = b end
     elseif op == 43 then
         local index = registers[a + 2] + registers[a + 1]

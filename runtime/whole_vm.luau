@@ -6,6 +6,15 @@ local rawField = rawget
 local lib, kindOf, metaOf, iterate, fail = table, type, getmetatable, next, error
 local maximum, pick, numeric = math.max, select, tonumber
 local sourceName = debug.info(1, "s")
+local valueType = typeof
+local function loopNumber(value: any, part: string, line: number): number
+    local result = numeric(value)
+    if result == nil then
+        local location = if line > 0 then sourceName .. ":" .. line .. ": " else ""
+        fail(location .. "invalid 'for' " .. part .. " (number expected, got " .. valueType(value) .. ")", 0)
+    end
+    return result
+end
 -- DUPCLOSURE shares the original template only while the captured values
 -- and the closure environment still match. NEWCLOSURE never consults it.
 local templates: any = {}

@@ -416,7 +416,8 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> 
                 53 => format!("15,{a},{x}"),
                 54 => format!("44,{a},{}", k(d as usize)?),
                 55 => format!("16,{a},{b},{},{x}", c as i16 - 1),
-                56 | 57 => format!("{},{a},{target}", op - 14),
+                56 => format!("42,{a},{target},{}", lines[pc as usize - 1]),
+                57 => format!("43,{a},{target}"),
                 58 => match x & 255 {
                     1 => format!("79,{a},{target}"),
                     2 => format!("80,{a},{target}"),
