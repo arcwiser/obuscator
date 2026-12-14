@@ -55,10 +55,9 @@ while true do
             local n = pos - 4
             local kind, slot = ins[pos] // 256, ins[pos] % 256
             if kind == 0 then
-                captures[n] = {{registers[slot]},1}
+                captures[n] = {registers[slot]}
             elseif kind == 1 then
-                open[slot] = open[slot] or {registers,slot}
-                captures[n] = open[slot]
+                captures[n] = capture(registers, open, slot)
             else
                 captures[n] = up[slot]
             end
@@ -214,15 +213,15 @@ while true do
     elseif op == 44 then registers[a] = lib.clone(b)
     elseif op == 45 then
         local cell = up[b]
-        registers[a] = cell[1][cell[2]]
+        registers[a] = cell[1]
     elseif op == 46 then
         local cell = up[b]
-        cell[1][cell[2]] = registers[a]
+        cell[1] = registers[a]
     elseif op == 48 then
         for slot, cell in open do
             if slot >= a then
-                cell[1], cell[2] = {registers[slot]}, 1
                 open[slot] = nil
+                store(registers, slot, cell[1])
             end
         end
     elseif op == 78 then

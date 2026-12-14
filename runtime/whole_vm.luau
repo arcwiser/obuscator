@@ -3,6 +3,7 @@ local program: any = __PROGRAM__
 -- Bind runtime dependencies once. Each guest closure gets its own native frame.
 local envOf, bindEnv = getfenv, setfenv
 local rawField = rawget
+local attach, store = setmetatable, rawset
 local lib, kindOf, metaOf, iterate, fail = table, type, getmetatable, next, error
 local maximum, pick, numeric = math.max, select, tonumber
 local sourceName = debug.info(1, "s")
@@ -19,6 +20,28 @@ end
 -- and the closure environment still match. NEWCLOSURE never consults it.
 local templates: any = {}
 local same = rawequal
+-- An escaped closure must never own the parent register file. Move captured
+-- slots into shared cells, even when an error skips CLOSEUPVALS entirely.
+local function capture(registers: any, open: any, slot: number)
+    if open[slot] then return open[slot] end
+    if not metaOf(registers) then
+        attach(registers, {
+            __index = function(_, key)
+                local cell = open[key]
+                if cell then return cell[1] end
+                return nil
+            end,
+            __newindex = function(t, key, value)
+                local cell = open[key]
+                if cell then cell[1] = value else store(t, key, value) end
+            end,
+        })
+    end
+    local cell = {registers[slot]}
+    store(registers, slot, nil)
+    open[slot] = cell
+    return cell
+end
 local function reusable(entry: any, ins: any, registers: any, up: any, environment: any)
     if not entry or not same(envOf(entry.fn), environment) then return false end
     for pos = 4, #ins do
@@ -27,7 +50,7 @@ local function reusable(entry: any, ins: any, registers: any, up: any, environme
         local cell = entry.cells[pos-4]
         if descriptor < 256 then
             local current = if slot == ins[2] then entry.fn else registers[slot]
-            if not same(cell[1][cell[2]], current) then return false end
+            if not same(cell[1], current) then return false end
         elseif descriptor < 512 or not same(cell, up[slot]) then
             return false
         end
