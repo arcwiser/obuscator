@@ -248,6 +248,15 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> 
         {
             // FASTPCALL and a single global import separate the two calls.
             index += 3;
+        } else if i.op == 11
+            && let Some(next) = instructions.get(index)
+            && next.op == 22
+            && (1..=6).contains(&next.b)
+            && !targets.contains(&next.pc)
+        {
+            // Captures already own independent cells. A terminal fixed return
+            // can read through them without restoring the discarded frame.
+            index += 1;
         } else if i.op == 4
             && let Some(next) = instructions.get(index)
             && next.op == 22
@@ -373,6 +382,7 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> 
                 6 => format!("6,{a},{b}"),
                 7 | 8 => format!("{op},{a},{}", k(x)?),
                 9 | 10 => format!("{},{a},{b}", op + 36),
+                11 if group.len() == 2 => format!("83,{},{}", group[1].a, group[1].b - 1),
                 11 => format!("48,{a}"),
                 13 | 14 => format!("{},{a},{b},{c}", op - 4),
                 15 | 16 => format!("{},{a},{b},{}", op - 4, k(x)?),
@@ -513,16 +523,31 @@ mod tests {
         assert!(Reader(&[128, 128, 128, 128, 16]).var().is_err());
     }
 
+    fn emit(words: &[[u8; 4]]) -> String {
+        let mut bytes = vec![2, 0, 0, 0, 0, 0, words.len() as u8];
+        bytes.extend_from_slice(words.as_flattened());
+        bytes.extend([0; 5]); // constants, children, line, name, line info
+        let mut out = String::new();
+        proto(&mut Reader(&bytes), &[], &mut out).unwrap();
+        out
+    }
+
+    #[test]
+    fn terminal_close_only_fuses_short_fixed_returns() {
+        let close = [11, 0, 0, 0];
+        for count in 0..=5 {
+            let code = emit(&[close, [22, 1, count + 1, 0]]);
+            assert!(code.contains(&format!("t[1]={{83,1,{count}}}")));
+        }
+        for width in [0, 7] {
+            assert!(emit(&[close, [22, 1, width, 0]]).contains("t[1]={48,0}"));
+        }
+        let branch = emit(&[[23, 0, 1, 0], close, [22, 1, 2, 0]]);
+        assert!(branch.contains("t[3]={20,1,1}"));
+    }
+
     #[test]
     fn immediate_return_respects_branch_targets() {
-        fn emit(words: &[[u8; 4]]) -> String {
-            let mut bytes = vec![2, 0, 0, 0, 0, 0, words.len() as u8];
-            bytes.extend_from_slice(words.as_flattened());
-            bytes.extend([0; 5]); // constants, children, line, name, line info
-            let mut out = String::new();
-            proto(&mut Reader(&bytes), &[], &mut out).unwrap();
-            out
-        }
         let load = [4, 1, 255, 255];
         let ret = [22, 1, 2, 0];
         assert!(emit(&[load, ret]).contains("t[1]={66,1,-1}"));

@@ -162,6 +162,14 @@ while true do
         if b == 0 then return ... end
         if b == 1 then return registers[a], ... end
         return registers[a], registers[a+1], ...
+    elseif op == 83 then
+        -- Direct indexing observes open cells. Raw table.unpack would miss them.
+        if b == 0 then return end
+        if b == 1 then return registers[a] end
+        if b == 2 then return registers[a], registers[a+1] end
+        if b == 3 then return registers[a], registers[a+1], registers[a+2] end
+        if b == 4 then return registers[a], registers[a+1], registers[a+2], registers[a+3] end
+        return registers[a], registers[a+1], registers[a+2], registers[a+3], registers[a+4]
     elseif op == 20 then
         local count = if b == -1 then top - a + 1 else b
         if count == 0 then return end
