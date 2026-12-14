@@ -105,15 +105,25 @@ while true do
     elseif op == 62 then
         if (registers[a] == ins[5]) ~= (c == 1) then pc = b end
     elseif op == 82 then
-        -- Resolve the import after the producer runs. Keep its full result
-        -- list on the Luau stack, including nils and very large argument lists.
+        -- Resolve the import after the producer runs, then call the consumer
+        -- from this frame so debug.info and getfenv see the guest caller.
         local last = if b == -1 then top else a+b
-        local function forward(...)
-            local consumer = envOf(2)[ins[6]]
-            if a == c+2 then return consumer(registers[c+1], ...) end
-            return consumer(registers[c+1], registers[c+2], ...)
+        local args = lib.pack(registers[a](lib.unpack(registers, a+1, last)))
+        local consumer = envOf(1)[ins[6]]
+        local results
+        -- Explicit unpack bounds consume two more C stack slots than
+        -- unpack(t). Pass two values directly to preserve the same limit.
+        if args.n < 2 then
+            if a == c+2 then
+                results = lib.pack(consumer(registers[c+1], lib.unpack(args, 1, args.n)))
+            else
+                results = lib.pack(consumer(registers[c+1], registers[c+2], lib.unpack(args, 1, args.n)))
+            end
+        elseif a == c+2 then
+            results = lib.pack(consumer(registers[c+1], args[1], args[2], lib.unpack(args, 3, args.n)))
+        else
+            results = lib.pack(consumer(registers[c+1], registers[c+2], args[1], args[2], lib.unpack(args, 3, args.n)))
         end
-        local results = lib.pack(forward(registers[a](lib.unpack(registers, a+1, last))))
         lib.move(results, 1, ins[5], c, registers)
         top = c+ins[5]-1
     elseif op == 58 then
