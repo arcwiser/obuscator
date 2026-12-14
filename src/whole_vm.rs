@@ -321,8 +321,19 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> 
                     }
                     import
                 }
-                39..=44 | 47 | 48 | 82 => format!("60,{a},{b},{op},{}", k(c as usize)?),
-                71 | 72 => format!("61,{a},{c},{op},{}", k(b as usize)?),
+                // Constant operations carry a literal directly in operand C.
+                // For reverse subtraction and division the literal is on the left.
+                39..=44 | 47 | 48 | 82 => {
+                    let opcode = match op {
+                        39..=44 => op + 28,
+                        47 => 73,
+                        48 => 74,
+                        82 => 75,
+                        _ => unreachable!(),
+                    };
+                    format!("{opcode},{a},{b},{}", k(c as usize)?)
+                }
+                71 | 72 => format!("{},{a},{c},{}", op + 5, k(b as usize)?),
                 77..=80 => {
                     let value = match op {
                         77 => "nil",

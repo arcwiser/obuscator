@@ -91,20 +91,17 @@ while true do
         local value = envOf(1)[b]
         for i = 4, #ins do value = value[ins[i]] end
         registers[a] = value
-    elseif op == 60 then
-        local x, y = registers[b], ins[5]
-        if c == 39 then registers[a] = x + y
-        elseif c == 40 then registers[a] = x - y
-        elseif c == 41 then registers[a] = x * y
-        elseif c == 42 then registers[a] = x / y
-        elseif c == 43 then registers[a] = x % y
-        elseif c == 44 then registers[a] = x ^ y
-        elseif c == 47 then registers[a] = x and y
-        elseif c == 48 then registers[a] = x or y
-        else registers[a] = x // y end
-    elseif op == 61 then
-        if c == 71 then registers[a] = ins[5] - registers[b]
-        else registers[a] = ins[5] / registers[b] end
+    elseif op == 67 then registers[a] = registers[b] + c
+    elseif op == 68 then registers[a] = registers[b] - c
+    elseif op == 69 then registers[a] = registers[b] * c
+    elseif op == 70 then registers[a] = registers[b] / c
+    elseif op == 71 then registers[a] = registers[b] % c
+    elseif op == 72 then registers[a] = registers[b] ^ c
+    elseif op == 73 then registers[a] = registers[b] and c
+    elseif op == 74 then registers[a] = registers[b] or c
+    elseif op == 75 then registers[a] = registers[b] // c
+    elseif op == 76 then registers[a] = c - registers[b]
+    elseif op == 77 then registers[a] = c / registers[b]
     elseif op == 62 then
         if (registers[a] == ins[5]) ~= (c == 1) then pc = b end
     elseif op == 58 then
