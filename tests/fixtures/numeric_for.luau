@@ -14,8 +14,8 @@ assert(collect(1, 0/0, 1) == 0)
 local function check(first, last, step)
     local ok, message = pcall(collect, first, last, step)
     assert(not ok)
-    -- Source mode adds a prelude, so compare the diagnostic without its location.
-    print(assert(string.match(tostring(message), ": (invalid 'for' .+)$")))
+    -- Compare the line and diagnostic while ignoring the output filename.
+    print(assert(string.match(tostring(message), ":(%d+: invalid 'for' .+)$")))
 end
 check(false, {}, nil)
 check("1", {}, nil)

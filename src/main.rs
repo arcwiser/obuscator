@@ -67,13 +67,12 @@ fn decode(raw: &str) -> Result<Vec<u8>, String> {
         if b.get(open - 1) != Some(&b'[') || b.len() < open * 2 {
             return Err("invalid long string".into());
         }
-        let mut value = b[open..b.len() - open].to_vec();
-        if value.starts_with(b"\r\n") {
-            value.drain(..2);
-        } else if value.starts_with(b"\n") {
-            value.drain(..1);
-        }
-        return Ok(value);
+        let value = raw.get(open..b.len() - open).ok_or("invalid long string")?;
+        let value = value
+            .strip_prefix("\r\n")
+            .or_else(|| value.strip_prefix('\n'))
+            .unwrap_or(value);
+        return Ok(value.replace("\r\n", "\n").into_bytes());
     }
     if b.len() < 2 || !matches!(b[0], b'\'' | b'"') {
         return Err("invalid quoted string".into());
@@ -162,6 +161,7 @@ fn decode(raw: &str) -> Result<Vec<u8>, String> {
 }
 
 fn emit(source: &str, seed: u64) -> Result<String, String> {
+    use full_moon::node::Node;
     let ast = full_moon::parse(source).map_err(|e| format!("source parse failed: {e:?}"))?;
     let mut collector = Strings {
         values: Vec::new(),
@@ -187,7 +187,10 @@ fn emit(source: &str, seed: u64) -> Result<String, String> {
             values.push(bytes);
             values.len()
         });
-        let expr = format!("{table}[{id}]");
+        // Keep physical line breaks inside the lookup so a following call
+        // cannot become a separate statement after a multiline literal.
+        let breaks: String = raw.chars().filter(|c| matches!(c, '\r' | '\n')).collect();
+        let expr = format!("{table}[{id}{breaks}]");
         if short {
             body.push_str(&format!("({expr})"));
         } else {
@@ -199,14 +202,17 @@ fn emit(source: &str, seed: u64) -> Result<String, String> {
     if values.is_empty() {
         return Ok(body);
     }
-    // Keep leading type and optimization directives before executable code.
-    let offset: usize = body
-        .split_inclusive('\n')
-        .take_while(|line| line.trim().is_empty() || line.trim_start().starts_with("--!"))
-        .map(str::len)
-        .sum();
+    // Leave all leading trivia intact, including directives after comments.
+    let offset = ast
+        .nodes()
+        .tokens()
+        .next()
+        .ok_or("missing source token")?
+        .token()
+        .start_position()
+        .bytes();
     let mut output = body[..offset].to_string();
-    output.push_str(&format!("local {table} = {{\n"));
+    output.push_str(&format!("local {table} = {{"));
     use std::fmt::Write;
     for value in values {
         let mut key = rng.byte();
@@ -216,22 +222,24 @@ fn emit(source: &str, seed: u64) -> Result<String, String> {
             write!(output, "\\{masked:03}").unwrap();
             key = key.wrapping_mul(33).wrapping_add(masked).wrapping_add(17);
         }
-        output.push_str("\",\n");
+        output.push_str("\",");
     }
-    output.push_str(&format!(
-        r#"}}
-for index, data in {table} do
-    local key = string.byte(data, 1)
-    local chars = table.create(#data - 1)
-    for i = 2, #data do
-        local byte = string.byte(data, i)
-        chars[i-1] = string.char(bit32.bxor(key, byte))
-        key = (key * 33 + byte + 17) % 256
-    end
-    {table}[index] = table.concat(chars)
-end
-"#
-    ));
+    // Keep the prelude on the first code line so diagnostics retain their lines.
+    write!(
+        output,
+        "}}; \
+        for index, data in {table} do \
+            local key = string.byte(data, 1); \
+            local chars = table.create(#data - 1); \
+            for i = 2, #data do \
+                local byte = string.byte(data, i); \
+                chars[i-1] = string.char(bit32.bxor(key, byte)); \
+                key = (key * 33 + byte + 17) % 256 \
+            end; \
+            {table}[index] = table.concat(chars) \
+        end; "
+    )
+    .unwrap();
     output.push_str(&body[offset..]);
     full_moon::parse(&output).map_err(|e| format!("generated parse failed: {e:?}"))?;
     Ok(output)
@@ -353,6 +361,7 @@ mod tests {
             "a\nB😀".as_bytes()
         );
         assert_eq!(decode("[=[\nhello]=]").unwrap(), b"hello");
+        assert_eq!(decode("[=[\r\na\r\nb\rc]=]").unwrap(), b"a\nb\rc");
         assert_eq!(decode(r#""a\z  \n b""#).unwrap(), b"a\n b");
     }
     #[test]
@@ -376,6 +385,18 @@ mod tests {
         assert_eq!(result.matches("[1]").count(), 2);
         assert!(!result.contains("[2]"));
     }
+    #[test]
+    fn preserves_source_lines_and_directives() {
+        let header = "-- header\r\n--!strict\r\n--[[ license ]]\r\n";
+        let source =
+            format!("{header}local x = [=[first\r\nsecond]=]\r\nprint 'a\\z\n b'\nreturn x");
+        let output = emit(&source, 17).unwrap();
+        assert!(output.starts_with(header));
+        assert_eq!(output.lines().count(), source.lines().count());
+        assert!(output.lines().nth(5).unwrap().starts_with("print "));
+        assert!(output.ends_with("\nreturn x"));
+    }
+
     #[test]
     fn bad_luau_is_rejected() {
         assert!(emit("local =", 1).is_err());
