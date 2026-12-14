@@ -13,4 +13,34 @@ local custom = setmetatable({}, {
     __call = function() error("iterator takes precedence") end,
 })
 assert(sum(custom) == 13)
+
+-- False is a valid control value. Only nil ends the loop.
+local function step(state, key)
+    assert(state == "state")
+    if key == nil then return false, "first", 42 end
+    if key == false then return 0 end
+    assert(key == 0)
+    return nil, "ignored"
+end
+
+local count = 0
+for key in step, "state" do
+    count += 1
+    assert(key == false or key == 0)
+end
+assert(count == 2)
+count = 0
+for key, value in step, "state" do
+    count += 1
+    if count == 1 then assert(key == false and value == "first")
+    else assert(key == 0 and value == nil) end
+end
+assert(count == 2)
+count = 0
+for key, value, extra in step, "state" do
+    count += 1
+    if count == 1 then assert(key == false and value == "first" and extra == 42)
+    else assert(key == 0 and value == nil and extra == nil) end
+end
+assert(count == 2)
 print("iteration passed")

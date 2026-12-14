@@ -234,6 +234,18 @@ while true do
             end
         end
         pc = b
+    elseif op == 79 then
+        local key = registers[a](registers[a+1], registers[a+2])
+        if key ~= nil then
+            registers[a+2], registers[a+3] = key, key
+            pc = b
+        end
+    elseif op == 80 then
+        local key, value = registers[a](registers[a+1], registers[a+2])
+        if key ~= nil then
+            registers[a+2], registers[a+3], registers[a+4] = key, key, value
+            pc = b
+        end
     elseif op == 51 then
         local items = lib.pack(registers[a](registers[a+1],registers[a+2]))
         if items[1] ~= nil then
