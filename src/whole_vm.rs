@@ -232,6 +232,13 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> 
             while index < instructions.len() && instructions[index].op == 70 {
                 index += 1;
             }
+        } else if let Some(next) = instructions.get(index)
+            && ((i.op == 6 && matches!(next.op, 25 | 26) && next.a == i.a)
+                || (i.op == 50 && next.op == 50 && next.b == i.a))
+            && !targets.contains_key(&next.pc)
+        {
+            // MOVE + truth test, or the two NOTs of a boolean conversion.
+            index += 1;
         } else if matches!(i.op, 27..=32 | 77..=80)
             && let Some([no, yes]) = instructions.get(index..index + 2)
             && (no.op, no.b, no.c) == (3, 0, 1)
@@ -328,7 +335,13 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> 
                 pc,
             } = group[0];
             let comparison = group.len() == 3 && matches!(op, 27..=32 | 77..=80);
-            let target = match if comparison { group[1].branch } else { branch } {
+            let short_circuit = op == 6 && group.len() == 2;
+            let destination = if comparison || short_circuit {
+                group[1].branch
+            } else {
+                branch
+            };
+            let target = match destination {
                 Some(dest) => *pcs
                     .get(&dest)
                     .filter(|&&slot| slot <= groups.len())
@@ -432,6 +445,7 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> 
                 4 if group.len() == 2 => format!("66,{a},{d}"),
                 4 => format!("4,{a},{d}"),
                 5 | 66 => format!("5,{a},{}", k(if op == 5 { d as usize } else { x })?),
+                6 if short_circuit => format!("{},{a},{b},{target}", group[1].op + 67),
                 6 => format!("6,{a},{b}"),
                 7 | 8 => format!("{op},{a},{}", k(x)?),
                 9 | 10 => format!("{},{a},{b}", op + 36),
@@ -468,6 +482,7 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> 
                 33..=38 => format!("{},{a},{b},{c}", op - 2),
                 45 | 46 => format!("{},{a},{b},{c}", op + 8),
                 49 => format!("37,{a},{b},{c}"),
+                50 if group.len() == 2 => format!("94,{a},{b},{}", group[1].a),
                 50..=52 => format!("{},{a},{b}", op - 12),
                 53 if x == 0 && (1..=10).contains(&b) => {
                     let mut table = String::from("{");
@@ -619,6 +634,24 @@ mod tests {
         assert_eq!(try_emit(&aux).unwrap_err(), "invalid branch target 3");
         let trailing = [[25, 0, 0, 0], [0, 0, 0, 0]];
         assert_eq!(try_emit(&trailing).unwrap_err(), "invalid branch target 2");
+    }
+
+    #[test]
+    fn short_circuit_preserves_branch_entries_and_registers() {
+        let copy = [6, 1, 0, 0];
+        let ret = [22, 1, 2, 0];
+        for jump in [25, 26] {
+            let test = [jump, 1, 1, 0];
+            let code = emit(&[copy, test, [2, 1, 0, 0], ret]);
+            assert!(code.contains(&format!("t[1]={{{},1,0,3}}", jump + 67)));
+            let shared = emit(&[[23, 0, 1, 0], copy, test, [2, 1, 0, 0], ret]);
+            assert!(shared.contains("t[2]={6,1,0}"));
+            assert!(emit(&[copy, [jump, 0, 0, 0], ret]).contains("t[1]={6,1,0}"));
+        }
+        let invert = [50, 1, 0, 0];
+        let convert = [50, 0, 1, 0];
+        assert!(emit(&[invert, convert, ret]).contains("t[1]={94,1,0,0}"));
+        assert!(emit(&[[23, 0, 1, 0], invert, convert, ret]).contains("t[2]={38,1,0}"));
     }
 
     #[test]

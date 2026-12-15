@@ -24,6 +24,18 @@ while true do
         elseif op == 89 then registers[a] = not (registers[b] < registers[c])
         elseif op == 90 then registers[a] = registers[b] == c
         elseif op == 91 then registers[a] = registers[b] ~= c
+        elseif op == 92 then
+            local value = registers[b]
+            registers[a] = value
+            if value then pc = c end
+        elseif op == 93 then
+            local value = registers[b]
+            registers[a] = value
+            if not value then pc = c end
+        elseif op == 94 then
+            -- The intermediate register can remain live after this pair.
+            registers[a] = not registers[b]
+            registers[c] = not registers[a]
         else fail("invalid VM opcode") end
     elseif op == 2 then registers[a] = nil
     elseif op == 3 then registers[a] = b ~= 0; pc = c
