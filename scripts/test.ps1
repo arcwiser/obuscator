@@ -40,6 +40,18 @@ try {
             }
         }
     }
+    foreach ($level in '-O0','-O1','-O2') {
+        $output = "target/named_frames$level.luau"
+        & ./target/release/luau_obfuscator.exe tests/named_frames.luau $output --vm --debug-names --compiler $compiler $level --seed 42
+        if ($LASTEXITCODE) { throw "Named frame build failed $level" }
+        if ((Select-String -Path $output -SimpleMatch 'function t.update(' | Measure-Object).Count -ne 1) {
+            throw "Expected one shared update body $level"
+        }
+        foreach ($execution in '-O1','--codegen') {
+            & $luau $execution $output
+            if ($LASTEXITCODE) { throw "Named frame test failed $level $execution" }
+        }
+    }
     & ./target/release/luau_obfuscator.exe tests/recovery/original.luau target/recovery.luau --vm --compiler $compiler
     if ($LASTEXITCODE -ne 0) { throw 'Recovery example failed to compile' }
     & $luau tests/recovery/check.luau

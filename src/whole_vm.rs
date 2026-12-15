@@ -489,6 +489,7 @@ fn translate(data: &[u8], debug_names: bool) -> Result<String> {
     let n = r.var()?;
     let mut program = String::from("{}\n");
     let mut named = String::new();
+    let mut frame_names = std::collections::HashSet::new();
     let template = include_str!("../runtime/whole_vm.luau");
     let body = include_str!("../runtime/frame.luau");
     for i in 0..n {
@@ -496,15 +497,23 @@ fn translate(data: &[u8], debug_names: bool) -> Result<String> {
         let name = proto(&mut Reader(r.block()?), &strings, &mut program)
             .map_err(|e| format!("function {i}: {e}"))?;
         if debug_names && name != 0 {
-            let id = String::from_utf8(super::decode(constant(&strings, name)?)?)
-                .map_err(|_| "invalid debug name")?;
-            if !id.is_empty()
-                && id.bytes().enumerate().all(|(i, ch)| {
-                    ch == b'_' || ch.is_ascii_alphabetic() || (i > 0 && ch.is_ascii_digit())
-                })
-                && full_moon::parse(&format!("function t.{id}() end")).is_ok()
-            {
-                writeln!(named,"if proto == {i} then\nlocal t: any = {{}}\nfunction t.{id}(...): ...any\n{body}\nend\nreturn t.{id}\nend").unwrap();
+            // Luau interns names across prototypes. Share the executable body
+            // while make() still binds a distinct proto and upvalue table.
+            writeln!(program, "block[-1]={name}").unwrap();
+            if frame_names.insert(name) {
+                let id = String::from_utf8(super::decode(constant(&strings, name)?)?)
+                    .map_err(|_| "invalid debug name")?;
+                if !id.is_empty()
+                    && id.bytes().enumerate().all(|(i, ch)| {
+                        ch == b'_' || ch.is_ascii_alphabetic() || (i > 0 && ch.is_ascii_digit())
+                    })
+                    && full_moon::parse(&format!("function t.{id}() end")).is_ok()
+                {
+                    if named.is_empty() {
+                        named.push_str("local frameName = program[proto][-1]\n");
+                    }
+                    writeln!(named,"if frameName == {name} then\nlocal t: any = {{}}\nfunction t.{id}(...): ...any\n{body}\nend\nreturn t.{id}\nend").unwrap();
+                }
             }
         }
         writeln!(program, "program[{i}]=block end").unwrap();
