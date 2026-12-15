@@ -61,6 +61,9 @@ while true do
             -- The intermediate register can remain live after this pair.
             registers[a] = not registers[b]
             registers[c] = not registers[a]
+        elseif op == 96 then
+            registers[a] = envOf(1)[b]
+            registers[c] = envOf(1)[ins[5]]
         else fail("invalid VM opcode") end
     elseif op == 2 then registers[a] = nil
     elseif op == 3 then registers[a] = b ~= 0; pc = c

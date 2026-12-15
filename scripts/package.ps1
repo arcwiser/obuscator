@@ -36,5 +36,12 @@ try {
     }
     $answer = & $runner output.luau
     if ($LASTEXITCODE -ne 0 -or $answer -cne '43') { throw 'Packaged output failed' }
+    'yes = true if yes == true then print(yes) end' | Set-Content -Encoding Ascii -LiteralPath 'yes.luau'
+    & $cli yes.luau yes.vm.luau --seed 42
+    if ($LASTEXITCODE) { throw 'Constant pool example failed to build' }
+    $legacyTable = '\blocal\s+(\w+)\s*=\s*\{((?:\s*"(?:\\\d{3})+"\s*,?)+)\}'
+    if ((Get-Content -Raw yes.vm.luau) -match $legacyTable) { throw 'Legacy string format emitted' }
+    $answer = & $runner yes.vm.luau
+    if ($LASTEXITCODE -or $answer -cne 'true') { throw 'Constant pool example failed' }
     Write-Output 'Windows package smoke test passed'
 } finally { Pop-Location }

@@ -232,6 +232,13 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> 
             while index < instructions.len() && instructions[index].op == 70 {
                 index += 1;
             }
+        } else if i.op == 7
+            && let Some(next) = instructions.get(index)
+            && next.op == 7
+            && !targets.contains_key(&next.pc)
+        {
+            // Global reads can have side effects, so keep both in source order.
+            index += 1;
         } else if i.op == 20
             && let Some(next) = instructions.get(index)
             && matches!(next.op, 21 | 87)
@@ -457,6 +464,9 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> 
                 5 | 66 => format!("5,{a},{}", k(if op == 5 { d as usize } else { x })?),
                 6 if short_circuit => format!("{},{a},{b},{target}", group[1].op + 67),
                 6 => format!("6,{a},{b}"),
+                7 if group.len() == 2 => {
+                    format!("96,{a},{},{},{}", k(x)?, group[1].a, k(group[1].x)?)
+                }
                 7 | 8 => format!("{op},{a},{}", k(x)?),
                 9 | 10 => format!("{},{a},{b}", op + 36),
                 11 if group.len() == 2 => format!("83,{},{}", group[1].a, group[1].b - 1),

@@ -34,7 +34,7 @@ Use a separate output path. For VM mode, extract the [Luau 0.750 Windows tools](
 - By default or with --vm the tool translates compiler output into register instructions and embeds a Luau interpreter. This experimental mode supports branches, arithmetic, tables, closures, loops, varargs and multiple returns.
 - With --source it rewrites runtime string literals with a shared table decoded at startup and keeps source structure and types. This mode needs no external compiler. Scripts without eligible literals pass through unchanged with a warning.
 - For debugging, add `--vm --debug-names`. Functions with the same name share an interpreter body for tracebacks and keep separate instructions and captures. Each distinct name can still significantly increase file size. The default VM omits those names. Userdata method identifiers remain visible to support native colon calls.
-- Use --seed with an unsigned decimal integer for reproducible builds. The default seed varies between runs. The masks are reversible. Keep private data on the server.
+- Use --seed with an unsigned decimal integer for reproducible builds. The default seed varies between runs. Generated scripts with rewritten strings require Luau's buffer library. The packed string pool is reversible, and anyone with the script can inspect the decoded values at runtime. Keep secrets and authoritative logic on the server.
 
 ## Continuous builds
 

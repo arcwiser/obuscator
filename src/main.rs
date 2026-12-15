@@ -47,9 +47,6 @@ impl Rng {
         self.0 ^= self.0 << 17;
         self.0
     }
-    fn byte(&mut self) -> u8 {
-        self.next() as u8
-    }
     fn name(&mut self, used: &mut HashSet<String>) -> String {
         loop {
             let name = format!("_O{:016x}", self.next());
@@ -213,31 +210,45 @@ fn emit(source: &str, seed: u64) -> Result<String, String> {
         .start_position()
         .bytes();
     let mut output = body[..offset].to_string();
-    output.push_str(&format!("local {table} = {{"));
     use std::fmt::Write;
+    // One length-prefixed pool, with padding only after the last entry.
+    // This is reversible serialization, not a place to store secrets.
+    let count = values.len();
+    let mut data = Vec::new();
     for value in values {
-        let mut key = rng.byte();
-        write!(output, "\"\\{key:03}").unwrap();
-        for byte in value {
-            let masked = byte ^ key;
-            write!(output, "\\{masked:03}").unwrap();
-            key = key.wrapping_mul(33).wrapping_add(masked).wrapping_add(17);
+        let length = u32::try_from(value.len()).map_err(|_| "string too large")?;
+        data.extend(length.to_le_bytes());
+        data.extend(value);
+    }
+    data.resize(data.len().next_multiple_of(4), 0);
+    let initial = rng.next() as u32;
+    let mut state = initial;
+    write!(
+        output,
+        "local {table} = table.create({count}); do local data = buffer.fromstring(\""
+    )
+    .unwrap();
+    for &word in data.as_chunks::<4>().0 {
+        let masked = u32::from_le_bytes(word) ^ state;
+        for byte in masked.to_le_bytes() {
+            write!(output, "\\{byte:03}").unwrap();
         }
-        output.push_str("\",");
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223);
     }
     // Keep the prelude on the first code line so diagnostics retain their lines.
     write!(
         output,
-        "}}; \
-        for index, data in {table} do \
-            local key = string.byte(data, 1); \
-            local chars = table.create(#data - 1); \
-            for i = 2, #data do \
-                local byte = string.byte(data, i); \
-                chars[i-1] = string.char(bit32.bxor(key, byte)); \
-                key = (key * 33 + byte + 17) % 256 \
-            end; \
-            {table}[index] = table.concat(chars) \
+        "\"); local state = {initial}; \
+        for i = 0, buffer.len(data)-4, 4 do \
+            buffer.writeu32(data, i, bit32.bxor(buffer.readu32(data, i), state)); \
+            state = (state * 1664525 + 1013904223) % 4294967296 \
+        end; \
+        local offset = 0; \
+        for index = 1, {count} do \
+            local size = buffer.readu32(data, offset); \
+            {table}[index] = buffer.readstring(data, offset+4, size); \
+            offset += 4 + size \
+        end; \
         end; "
     )
     .unwrap();
