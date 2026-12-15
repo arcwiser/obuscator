@@ -15,7 +15,32 @@ while true do
     if ins == nil then fail("VM program counter out of range") end
     local op, a, b, c = ins[1], ins[2], ins[3], ins[4]
     pc += 1
-    if op >= 84 then
+    if op == 95 or op == 41 then
+        local receiver = registers[b]
+        local kind = kindOf(receiver)
+        if kind ~= "table" and not metaOf(receiver) and kind ~= "userdata" and kind ~= "vector" then
+            guestFailure(ins[6], "attempt to index " .. kind .. " with '" .. c .. "'")
+        end
+        local method = if kind == "userdata" then ins[5] else receiver[c]
+        if kindOf(method) ~= "function" then
+            if method == nil then
+                guestFailure(ins[6], "attempt to call missing method '" .. c .. "' of " .. valueType(receiver))
+            elseif kindOf(method) == "boolean" or kindOf(method) == "number" or kindOf(method) == "string" then
+                guestFailure(ins[6], "attempt to call a " .. valueType(method) .. " value")
+            end
+        end
+        registers[a], registers[a+1] = method, receiver
+        if op == 95 then
+            local argc, wanted = ins[7], ins[8]
+            if method == fail then fail(registerErrorArgs(ins[6], registers, a, argc+1)) end
+            local result
+            if argc == 0 then result = method(receiver)
+            elseif argc == 1 then result = method(receiver, registers[a+2])
+            else result = method(receiver, registers[a+2], registers[a+3]) end
+            if wanted == 1 then registers[a] = result end
+            top = a+wanted-1
+        end
+    elseif op >= 84 then
         if op == 84 then registers[a] = registers[b] == registers[c]
         elseif op == 85 then registers[a] = registers[b] <= registers[c]
         elseif op == 86 then registers[a] = registers[b] < registers[c]
@@ -232,10 +257,6 @@ while true do
     elseif op == 38 then registers[a] = not registers[b]
     elseif op == 39 then registers[a] = -registers[b]
     elseif op == 40 then registers[a] = #registers[b]
-    elseif op == 41 then
-        local receiver = registers[b]
-        registers[a] = if kindOf(receiver) == "userdata" then ins[5] else receiver[c]
-        registers[a + 1] = receiver
     elseif op == 42 then
         local limit, step, index = registers[a], registers[a + 1], registers[a + 2]
         -- Luau validates in source order, which differs from register order.

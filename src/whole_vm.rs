@@ -232,6 +232,16 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> 
             while index < instructions.len() && instructions[index].op == 70 {
                 index += 1;
             }
+        } else if i.op == 20
+            && let Some(next) = instructions.get(index)
+            && matches!(next.op, 21 | 87)
+            && next.a == i.a
+            && (2..=4).contains(&next.b)
+            && (1..=2).contains(&next.c)
+            && !targets.contains_key(&next.pc)
+        {
+            // NAMECALL already has its arguments in place above self.
+            index += 1;
         } else if let Some(next) = instructions.get(index)
             && ((i.op == 6 && matches!(next.op, 25 | 26) && next.a == i.a)
                 || (i.op == 50 && next.op == 50 && next.b == i.a))
@@ -464,7 +474,15 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> 
                     {
                         return Err("invalid method identifier".into());
                     }
-                    format!("41,{a},{b},{key},function(obj: any, ...) return obj:{name}(...) end")
+                    let method = format!(
+                        "{a},{b},{key},function(obj: any, ...) return obj:{name}(...) end,{line}"
+                    );
+                    if group.len() == 2 {
+                        let call = &group[1];
+                        format!("95,{method},{},{}", call.b - 2, call.c - 1)
+                    } else {
+                        format!("41,{method}")
+                    }
                 }
                 17 | 18 => format!("{},{a},{b},{}", op - 4, c as u16 + 1),
                 21 | 87 if (1..=5).contains(&c) => {
