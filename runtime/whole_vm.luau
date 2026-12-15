@@ -12,14 +12,27 @@ local lib, kindOf, metaOf, iterate, fail = table, type, getmetatable, next, erro
 local maximum, pick, numeric = math.max, select, tonumber
 local sourceName = debug.info(1, "s")
 local valueType = typeof
-local function loopFailure(line: number, message: string)
+local function guestFailure(line: number, message: string)
     local location = if line > 0 then sourceName .. ":" .. line .. ": " else ""
     fail(location .. message, 0)
+end
+-- Only level one refers to the current guest instruction. Other levels
+-- must reach the native error function from the original calling frame.
+local function errorArgs(line: number, message: any, level: any)
+    if line > 0 and (kindOf(message) == "string" or kindOf(message) == "number")
+        and (level == nil or numeric(level) == 1) then
+        return sourceName .. ":" .. line .. ": " .. message, 0
+    end
+    return message, level
+end
+local function registerErrorArgs(line: number, registers: any, base: number, count: number)
+    return errorArgs(line, if count > 0 then registers[base+1] else nil,
+        if count > 1 then registers[base+2] else nil)
 end
 local function loopNumber(value: any, part: string, line: number): number
     local result = numeric(value)
     if result == nil then
-        loopFailure(line, "invalid 'for' " .. part .. " (number expected, got " .. valueType(value) .. ")")
+        guestFailure(line, "invalid 'for' " .. part .. " (number expected, got " .. valueType(value) .. ")")
     end
     return result
 end
@@ -27,7 +40,7 @@ local function checkIterator(value: any, line: number)
     local kind = kindOf(value)
     -- Tables and userdata may hide a callable metatable.
     if kind ~= "function" and kind ~= "table" and kind ~= "userdata" then
-        loopFailure(line, "attempt to call a " .. valueType(value) .. " value")
+        guestFailure(line, "attempt to call a " .. valueType(value) .. " value")
     end
 end
 -- DUPCLOSURE shares the original template only while the captured values

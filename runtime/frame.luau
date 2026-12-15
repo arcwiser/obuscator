@@ -69,9 +69,8 @@ while true do
     elseif op == 57 then
         local f = registers[a]
         local value
-        if f == fail and b == 1 and kindOf(registers[a+1]) == "string" and ins[5] > 0 then
-            fail(sourceName .. ":" .. ins[5] .. ": " .. registers[a+1], 0)
-        elseif b == 0 then value = f()
+        if f == fail then fail(registerErrorArgs(ins[5], registers, a, b)) end
+        if b == 0 then value = f()
         elseif b == 1 then value = f(registers[a+1])
         elseif b == 2 then value = f(registers[a+1], registers[a+2])
         else value = f(registers[a+1], registers[a+2], registers[a+3]) end
@@ -107,6 +106,7 @@ while true do
         -- Resolve the import after the producer runs, then call the consumer
         -- from this frame so debug.info and getfenv see the guest caller.
         local last = if b == -1 then top else a+b
+        if registers[a] == fail then fail(registerErrorArgs(ins[7], registers, a, last-a)) end
         local args = lib.pack(registers[a](lib.unpack(registers, a+1, last)))
         local consumer = envOf(1)[ins[6]]
         local results
@@ -129,7 +129,14 @@ while true do
         local last = if b == -1 then top else a+b
         local wanted = ins[5]
         local results
-        if a == c+1 then
+        if registers[a] == fail then fail(registerErrorArgs(ins[6], registers, a, last-a)) end
+        if registers[c] == fail then
+            -- Evaluate the producer exactly once, even with two fixed arguments.
+            local message, level = registers[a](lib.unpack(registers, a+1, last))
+            if a == c+2 then message, level = registers[c+1], message
+            elseif a == c+3 then message, level = registers[c+1], registers[c+2] end
+            fail(errorArgs(ins[7], message, level))
+        elseif a == c+1 then
             results = lib.pack(registers[c](registers[a](lib.unpack(registers, a+1, last))))
         elseif a == c+2 then
             results = lib.pack(registers[c](registers[c+1], registers[a](lib.unpack(registers, a+1, last))))
@@ -142,6 +149,7 @@ while true do
         -- Let native assignment discard surplus results and pad missing slots.
         local last = if b == -1 then top else a+b
         local f = registers[a]
+        if f == fail then fail(registerErrorArgs(ins[5], registers, a, last-a)) end
         if c == 0 then f(lib.unpack(registers, a+1, last))
         elseif c == 1 then registers[a] = f(lib.unpack(registers, a+1, last))
         elseif c == 2 then registers[a], registers[a+1] = f(lib.unpack(registers, a+1, last))
@@ -150,12 +158,14 @@ while true do
         top = a+c-1
     elseif op == 18 then
         local count = if b == -1 then top - a else b
+        if registers[a] == fail then fail(registerErrorArgs(ins[5], registers, a, count)) end
         local results = lib.pack(registers[a](lib.unpack(registers, a+1, a+count)))
         local resultCount = if c == -1 then results.n else c
         for index = 1, resultCount do registers[a + index - 1] = results[index] end
         top = a + resultCount - 1
     elseif op == 64 then
         local last = if b == -1 then top else a+b
+        if registers[a] == fail then fail(registerErrorArgs(c, registers, a, last-a)) end
         return registers[a](lib.unpack(registers, a+1, last))
     elseif op == 63 then
         -- Forward a native variadic tail without table.pack's C argument limit.
@@ -267,11 +277,11 @@ while true do
                 checkIterator(registers[a], c)
             elseif hasMeta and rawField(mt, "__call") ~= nil then
                 if kindOf(rawField(mt, "__call")) ~= "function" then
-                    loopFailure(c, "attempt to call a " .. valueType(obj) .. " value")
+                    guestFailure(c, "attempt to call a " .. valueType(obj) .. " value")
                 end
             else
                 if kindOf(obj) ~= "table" then
-                    loopFailure(c, "attempt to iterate over a " .. valueType(obj) .. " value")
+                    guestFailure(c, "attempt to iterate over a " .. valueType(obj) .. " value")
                 end
                 registers[a], registers[a+1], registers[a+2] = iterate, obj, nil
             end

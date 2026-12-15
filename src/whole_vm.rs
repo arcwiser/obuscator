@@ -311,18 +311,30 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> 
                 None => 0,
             };
             let k = |i| constant(&pool, i);
+            let line = lines[pc as usize - 1];
             let args = match op {
                 21 | 87 if group.len() == 4 => {
                     let call = &group[3];
                     let name = k((group[2].x >> 20) & 1023)?;
-                    format!("82,{a},{},{},{},{name}", b as i16 - 1, call.a, call.c - 1)
+                    format!(
+                        "82,{a},{},{},{},{name},{line}",
+                        b as i16 - 1,
+                        call.a,
+                        call.c - 1
+                    )
                 }
                 21 | 87 if group.len() == 2 && group[1].op == 22 => {
-                    format!("64,{a},{}", b as i16 - 1)
+                    format!("64,{a},{},{line}", b as i16 - 1)
                 }
                 21 | 87 if group.len() == 2 => {
                     let consumer = &group[1];
-                    format!("58,{a},{},{},{}", b as i16 - 1, consumer.a, consumer.c - 1)
+                    format!(
+                        "58,{a},{},{},{},{line},{}",
+                        b as i16 - 1,
+                        consumer.a,
+                        consumer.c - 1,
+                        lines[consumer.pc as usize - 1]
+                    )
                 }
                 5 if group.len() == 2 => {
                     let math = &group[1];
@@ -351,7 +363,7 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> 
                     args
                 }
                 21 | 87 if (1..=4).contains(&b) && (1..=2).contains(&c) => {
-                    format!("57,{a},{},{},{}", b - 1, c - 1, lines[pc as usize - 1])
+                    format!("57,{a},{},{},{line}", b - 1, c - 1)
                 }
                 // FASTCALL hints always have a portable call sequence following them.
                 0 | 60 | 65 | 68 | 73..=75 | 89 => "1".into(),
@@ -415,9 +427,9 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> 
                 }
                 17 | 18 => format!("{},{a},{b},{}", op - 4, c as u16 + 1),
                 21 | 87 if (1..=5).contains(&c) => {
-                    format!("81,{a},{},{}", b as i16 - 1, c - 1)
+                    format!("81,{a},{},{},{line}", b as i16 - 1, c - 1)
                 }
-                21 | 87 => format!("18,{a},{},{}", b as i16 - 1, c as i16 - 1),
+                21 | 87 => format!("18,{a},{},{},{line}", b as i16 - 1, c as i16 - 1),
                 22 => format!("20,{a},{}", b as i16 - 1),
                 23 | 24 => format!("21,{target}"),
                 25 | 26 => format!("{},{a},{target}", op - 2),
