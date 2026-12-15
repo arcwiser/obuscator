@@ -47,14 +47,21 @@ impl Rng {
         self.0 ^= self.0 << 17;
         self.0
     }
-    fn name(&mut self, used: &mut HashSet<String>) -> String {
-        loop {
-            let name = format!("_O{:016x}", self.next());
-            if used.insert(name.clone()) {
-                return name;
-            }
-        }
+}
+
+fn pool_name(source: &str) -> String {
+    // Only retain potential collisions, borrowing names from the input.
+    let used: HashSet<_> = source
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .filter(|word| word.starts_with("_s"))
+        .collect();
+    let mut name = "_s".to_owned();
+    let mut suffix = 0usize;
+    while used.contains(name.as_str()) {
+        name = format!("_s{suffix}");
+        suffix += 1;
     }
+    name
 }
 
 fn decode(raw: &str) -> Result<Vec<u8>, String> {
@@ -169,11 +176,7 @@ fn emit(source: &str, seed: u64) -> Result<String, String> {
     collector.values.sort_by_key(|x| x.0);
     collector.values.dedup_by_key(|x| x.0);
     let mut rng = Rng(if seed == 0 { 0x9e3779b97f4a7c15 } else { seed });
-    let mut used = HashSet::new();
-    for word in source.split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
-        used.insert(word.to_string());
-    }
-    let table = rng.name(&mut used);
+    let table = pool_name(source);
     let mut values = Vec::new();
     let mut body = String::new();
     let mut cursor = 0;
@@ -483,6 +486,12 @@ mod tests {
         let source = "return 'secret', 'secret'";
         assert_eq!(emit(source, 7).unwrap(), emit(source, 7).unwrap());
         assert_ne!(emit(source, 7).unwrap(), emit(source, 8).unwrap());
+    }
+    #[test]
+    fn short_pool_name_avoids_local_and_global_collisions() {
+        let src = "local _s = 1; local function f(_s0) return _s1, 'hello' end";
+        assert!(emit(src, 42).unwrap().starts_with("local _s2 = "));
+        assert_eq!(pool_name("local _something = 1"), "_s");
     }
     #[test]
     fn repeated_strings_share_one_entry() {
