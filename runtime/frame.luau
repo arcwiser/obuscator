@@ -262,10 +262,16 @@ while true do
             local hasMeta = kindOf(mt) == "table"
             local iter: any = if hasMeta then rawField(mt, "__iter") else nil
             if iter ~= nil then
+                checkIterator(iter, c)
                 registers[a], registers[a+1], registers[a+2] = iter(obj)
-            elseif not hasMeta or rawField(mt, "__call") == nil then
+                checkIterator(registers[a], c)
+            elseif hasMeta and rawField(mt, "__call") ~= nil then
+                if kindOf(rawField(mt, "__call")) ~= "function" then
+                    loopFailure(c, "attempt to call a " .. valueType(obj) .. " value")
+                end
+            else
                 if kindOf(obj) ~= "table" then
-                    fail("attempt to iterate over a " .. kindOf(obj) .. " value")
+                    loopFailure(c, "attempt to iterate over a " .. valueType(obj) .. " value")
                 end
                 registers[a], registers[a+1], registers[a+2] = iterate, obj, nil
             end

@@ -447,7 +447,7 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> 
                     2 => format!("80,{a},{target}"),
                     count => format!("51,{a},{target},{count}"),
                 },
-                59 | 61 | 76 => format!("50,{a},{target}"),
+                59 | 61 | 76 => format!("50,{a},{target},{}", lines[pc as usize - 1]),
                 63 if group.len() == 2 => format!("63,{},{}", group[1].a, a - group[1].a),
                 63 if (2..=5).contains(&b) => format!("78,{a},{},{params}", b - 1),
                 63 => format!("49,{a},{}", b as i16 - 1),

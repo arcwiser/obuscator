@@ -6,8 +6,19 @@ end
 
 local mt = setmetatable({}, {__index = function() error("unexpected lookup") end})
 assert(sum(setmetatable({2, 3}, mt)) == 5)
-assert(not pcall(sum, setmetatable({4}, {__iter = false})))
-assert(not pcall(sum, setmetatable({5}, {__call = false})))
+local function invalid(value)
+    local ok, message = pcall(sum, value)
+    assert(not ok)
+    print(assert(string.match(tostring(message), ":(%d+: attempt to .+)$")))
+end
+invalid(nil)
+invalid(false)
+invalid(12)
+invalid("text")
+invalid(setmetatable({4}, {__iter = false}))
+invalid(setmetatable({5}, {__call = false}))
+invalid(setmetatable({}, {__iter = function() return nil end}))
+invalid(setmetatable({}, {__iter = function() return false end}))
 local custom = setmetatable({}, {
     __iter = function() return next, {6, 7}, nil end,
     __call = function() error("iterator takes precedence") end,

@@ -12,13 +12,23 @@ local lib, kindOf, metaOf, iterate, fail = table, type, getmetatable, next, erro
 local maximum, pick, numeric = math.max, select, tonumber
 local sourceName = debug.info(1, "s")
 local valueType = typeof
+local function loopFailure(line: number, message: string)
+    local location = if line > 0 then sourceName .. ":" .. line .. ": " else ""
+    fail(location .. message, 0)
+end
 local function loopNumber(value: any, part: string, line: number): number
     local result = numeric(value)
     if result == nil then
-        local location = if line > 0 then sourceName .. ":" .. line .. ": " else ""
-        fail(location .. "invalid 'for' " .. part .. " (number expected, got " .. valueType(value) .. ")", 0)
+        loopFailure(line, "invalid 'for' " .. part .. " (number expected, got " .. valueType(value) .. ")")
     end
     return result
+end
+local function checkIterator(value: any, line: number)
+    local kind = kindOf(value)
+    -- Tables and userdata may hide a callable metatable.
+    if kind ~= "function" and kind ~= "table" and kind ~= "userdata" then
+        loopFailure(line, "attempt to call a " .. valueType(value) .. " value")
+    end
 end
 -- DUPCLOSURE shares the original template only while the captured values
 -- and the closure environment still match. NEWCLOSURE never consults it.
