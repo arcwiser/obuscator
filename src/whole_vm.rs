@@ -207,8 +207,10 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> 
     let name = r.var()?;
     let lines = line_numbers(r, size)?;
     let instructions = read_code(code)?;
-    let targets: std::collections::HashSet<_> =
-        instructions.iter().filter_map(|i| i.branch).collect();
+    let mut targets = std::collections::HashMap::new();
+    for dest in instructions.iter().filter_map(|i| i.branch) {
+        *targets.entry(dest).or_insert(0usize) += 1;
+    }
     let mut pcs = std::collections::HashMap::new();
     let mut groups = Vec::new();
     let mut index = 0;
@@ -230,11 +232,23 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> 
             while index < instructions.len() && instructions[index].op == 70 {
                 index += 1;
             }
+        } else if matches!(i.op, 27..=32 | 77..=80)
+            && let Some([no, yes]) = instructions.get(index..index + 2)
+            && (no.op, no.b, no.c) == (3, 0, 1)
+            && (yes.op, yes.b, yes.c) == (3, 1, 0)
+            && no.a == yes.a
+            && i.branch == Some(yes.pc)
+            && !targets.contains_key(&no.pc)
+            && targets.get(&yes.pc) == Some(&1)
+        {
+            // Both LOADBs converge on the next instruction. Only this
+            // comparison may enter the true arm.
+            index += 2;
         } else if ((i.op == 63 && i.b == 0 && params == 0) || (matches!(i.op, 21 | 87) && i.c == 0))
             && let Some(next) = instructions.get(index)
             && next.op == 22
             && next.b == 0
-            && !targets.contains(&next.pc)
+            && !targets.contains_key(&next.pc)
             && (if i.op == 63 {
                 matches!(i.a.checked_sub(next.a), Some(0..=2))
             } else {
@@ -249,7 +263,7 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> 
             && next.b == 0
             && next.c != 0
             && matches!(i.a.checked_sub(next.a), Some(1..=3))
-            && !targets.contains(&next.pc)
+            && !targets.contains_key(&next.pc)
         {
             // The consumer takes every producer result, possibly after up to two
             // fixed arguments. Forward on the host stack, including nil holes.
@@ -267,7 +281,7 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> 
             && matches!(i.a.checked_sub(call.a), Some(2 | 3))
             && [hint, import, call]
                 .iter()
-                .all(|ins| !targets.contains(&ins.pc))
+                .all(|ins| !targets.contains_key(&ins.pc))
         {
             // FASTPCALL and a single global import separate the two calls.
             index += 3;
@@ -275,7 +289,7 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> 
             && let Some(next) = instructions.get(index)
             && next.op == 22
             && (1..=6).contains(&next.b)
-            && !targets.contains(&next.pc)
+            && !targets.contains_key(&next.pc)
         {
             // Captures already own independent cells. A terminal fixed return
             // can read through them without restoring the discarded frame.
@@ -285,13 +299,13 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> 
             && next.op == 22
             && next.a == i.a
             && next.b == 2
-            && !targets.contains(&next.pc)
+            && !targets.contains_key(&next.pc)
         {
             // LOADN followed by a single-result RETURN.
             index += 1;
         } else if i.op == 5
             && let Some(next) = instructions.get(index)
-            && !targets.contains(&next.pc)
+            && !targets.contains_key(&next.pc)
             && matches!(next.op, 33..=38)
             && (next.b == i.a || next.c == i.a)
         {
@@ -313,7 +327,8 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> 
                 branch,
                 pc,
             } = group[0];
-            let target = match branch {
+            let comparison = group.len() == 3 && matches!(op, 27..=32 | 77..=80);
+            let target = match if comparison { group[1].branch } else { branch } {
                 Some(dest) => *pcs
                     .get(&dest)
                     .filter(|&&slot| slot <= groups.len())
@@ -406,7 +421,11 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> 
                         78 => "true",
                         _ => k(x & 0xffffff)?,
                     };
-                    format!("62,{a},{target},{},{value}", x >> 31)
+                    if comparison {
+                        format!("{},{},{a},{value}", 90 + (x >> 31), group[1].a)
+                    } else {
+                        format!("62,{a},{target},{},{value}", x >> 31)
+                    }
                 }
                 2 => format!("2,{a}"),
                 3 => format!("3,{a},{b},{target}"),
@@ -441,6 +460,7 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> 
                 22 => format!("20,{a},{}", b as i16 - 1),
                 23 | 24 => format!("21,{target}"),
                 25 | 26 => format!("{},{a},{target}", op - 2),
+                27..=32 if comparison => format!("{},{},{a},{x}", op + 57, group[1].a),
                 27..=32 => format!(
                     "{},{a},{x},{target}",
                     [25, 28, 27, 26, 30, 29][(op - 27) as usize]
@@ -599,6 +619,25 @@ mod tests {
         assert_eq!(try_emit(&aux).unwrap_err(), "invalid branch target 3");
         let trailing = [[25, 0, 0, 0], [0, 0, 0, 0]];
         assert_eq!(try_emit(&trailing).unwrap_err(), "invalid branch target 2");
+    }
+
+    #[test]
+    fn comparisons_require_private_boolean_arms() {
+        let cmp = [29, 0, 2, 0];
+        let aux = [1, 0, 0, 0];
+        let no = [3, 0, 0, 1];
+        let yes = [3, 0, 1, 0];
+        let ret = [22, 0, 2, 0];
+        for op in 27..=32 {
+            let code = emit(&[[op, 0, 2, 0], aux, no, yes, ret]);
+            assert!(code.contains(&format!("t[1]={{{},0,0,1}}", op + 57)));
+            assert!(code.contains("t[2]={20,0,1}"));
+        }
+        for offset in [2, 3] {
+            let code = emit(&[[25, 0, offset, 0], cmp, aux, no, yes, ret]);
+            assert!(code.contains("t[2]={27,0,1,4}"));
+            assert!(code.contains("t[5]={20,0,1}"));
+        }
     }
 
     #[test]

@@ -15,7 +15,17 @@ while true do
     if ins == nil then fail("VM program counter out of range") end
     local op, a, b, c = ins[1], ins[2], ins[3], ins[4]
     pc += 1
-    if op == 2 then registers[a] = nil
+    if op >= 84 then
+        if op == 84 then registers[a] = registers[b] == registers[c]
+        elseif op == 85 then registers[a] = registers[b] <= registers[c]
+        elseif op == 86 then registers[a] = registers[b] < registers[c]
+        elseif op == 87 then registers[a] = registers[b] ~= registers[c]
+        elseif op == 88 then registers[a] = not (registers[b] <= registers[c])
+        elseif op == 89 then registers[a] = not (registers[b] < registers[c])
+        elseif op == 90 then registers[a] = registers[b] == c
+        elseif op == 91 then registers[a] = registers[b] ~= c
+        else fail("invalid VM opcode") end
+    elseif op == 2 then registers[a] = nil
     elseif op == 3 then registers[a] = b ~= 0; pc = c
     elseif op == 4 or op == 5 then registers[a] = b
     elseif op == 66 then registers[a] = b; return b
