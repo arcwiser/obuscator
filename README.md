@@ -8,6 +8,8 @@ Extract the Windows build into one folder. Keep both executables together. Run t
 
 The default mode translates the whole script into VM instructions. Generated scripts use ordinary Luau without loadstring. Earlier releases defaulted to rewriting string literals only. Use `--source` for that behavior.
 
+Default VM output is a single line without comments. The optional `--source` mode keeps comments, directives and line breaks so that runtime errors retain their original line numbers.
+
 ## Syntax checks
 
 Every run checks the generated Luau with a Rust parser before replacing the destination. VM mode also compiles the staged file with `luau-compile --null`. Source mode and standalone checks use that second check when the compiler is installed or supplied with `--compiler PATH`. The Rust parser alone cannot catch every compiler restriction, such as a `break` outside a loop.

@@ -27,6 +27,9 @@ try {
             if ($mode -like 'O?') { $flags = @('--vm','--compiler',$compiler,"-$mode") }
             & ./target/release/luau_obfuscator.exe $source $output --seed 123456 @flags
             if ($LASTEXITCODE -ne 0) { throw 'Obfuscation failed' }
+            if ($mode -ne 'source' -and [IO.File]::ReadAllText((Resolve-Path $output).Path) -match '[\r\n]') {
+                throw "Expected single-line VM output in $output"
+            }
             & $compiler --null $output | Out-Null
             if ($LASTEXITCODE -ne 0) { throw 'Generated Luau failed to compile' }
             & $analyzer $output

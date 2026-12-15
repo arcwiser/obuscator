@@ -283,6 +283,71 @@ fn bundled_compiler() -> Result<std::path::PathBuf, String> {
     ))
 }
 
+fn compact(source: &str) -> Result<String, String> {
+    use full_moon::{
+        node::Node,
+        tokenizer::{Lexer, LexerResult, TokenType},
+    };
+    use std::fmt::Write;
+    struct Boundaries(HashSet<usize>);
+    impl Visitor for Boundaries {
+        fn visit_block(&mut self, block: &full_moon::ast::Block) {
+            for (stmt, semi) in block.stmts_with_semicolon() {
+                if semi.is_none()
+                    && let Some(pos) = stmt
+                        .tokens()
+                        .map(|t| t.token().end_position().bytes())
+                        .max()
+                {
+                    self.0.insert(pos);
+                }
+            }
+        }
+    }
+    let ast = syntax::parse(source, "generated Luau")?;
+    let mut boundaries = Boundaries(HashSet::new());
+    boundaries.visit_ast(&ast);
+    let mut out = String::with_capacity(source.len());
+    let mut end = 0;
+    let mut lexer = Lexer::new(source, Default::default());
+    while let Some(result) = lexer.consume() {
+        let LexerResult::Ok(reference) = result else {
+            return Err("cannot tokenize generated Luau".into());
+        };
+        let token = reference.token();
+        let start = token.start_position().bytes();
+        let raw = &source[start..token.end_position().bytes()];
+        if raw.is_empty() {
+            continue;
+        }
+        // Keep a separator where removing trivia could merge words or operators.
+        if start > end
+            && !out.is_empty()
+            && !out.ends_with(['(', ',', ';', '{', ')', '}'])
+            && !raw.starts_with(['(', ')', ',', ';', '{', '}', ']'])
+        {
+            out.push(' ');
+        }
+        if raw.contains(['\r', '\n']) {
+            if !matches!(token.token_type(), TokenType::StringLiteral { .. }) {
+                return Err("cannot compact multiline token safely; use --vm".into());
+            }
+            out.push('"');
+            for byte in decode(raw)? {
+                write!(out, "\\{byte:03}").unwrap();
+            }
+            out.push('"');
+        } else {
+            out.push_str(raw);
+        }
+        end = token.end_position().bytes();
+        if boundaries.0.contains(&end) {
+            out.push(';');
+        }
+    }
+    Ok(out)
+}
+
 fn run() -> Result<(), String> {
     let mut args = env::args().skip(1);
     const HELP: &str = "usage: luau_obfuscator <input.luau> <output.luau> [--vm | --source] [-O0|-O1|-O2] [--debug-names] [--compiler PATH] [--seed U64]\n       luau_obfuscator --check <file.luau> [--compiler PATH]\nDefault: whole-program VM. All outputs are syntax checked before saving.";
@@ -367,13 +432,16 @@ fn run() -> Result<(), String> {
         let source = fs::read_to_string(&input).map_err(|e| format!("{input}: {e}"))?;
         let result = emit(&source, seed)?;
         if result == source {
-            eprintln!(
-                "warning: --source produced an unchanged file because no eligible string literals were found"
-            );
+            eprintln!("warning: --source found no eligible string literals");
         }
         result
     };
-    syntax::publish(output.as_ref(), &transformed, compiler.as_deref())
+    let compacted = if source_mode {
+        transformed
+    } else {
+        compact(&transformed)?
+    };
+    syntax::publish(output.as_ref(), &compacted, compiler.as_deref())
 }
 fn main() {
     if let Err(error) = run() {
@@ -385,6 +453,14 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn compact_preserves_literals_and_separates_minus_tokens() {
+        let result =
+            compact("-- header\nlocal --[[note]] x = 1 - -2\nprint('--ok', x) -- tail").unwrap();
+        assert_eq!(result, "local x = 1 - -2;print('--ok',x);");
+        assert_eq!(compact("-- only").unwrap(), "");
+    }
+
     #[test]
     fn literals_decode() {
         assert_eq!(
