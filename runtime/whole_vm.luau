@@ -1,4 +1,8 @@
 -- Register VM generated from Luau compiler instructions.
+local function _clearTemplateKeys(template: any, keys: {any})
+    for _, key in keys do template[key] = nil end
+    return template
+end
 local program: any = __PROGRAM__
 -- Bind runtime dependencies once. Each guest closure gets its own native frame.
 local envOf, bindEnv = getfenv, setfenv

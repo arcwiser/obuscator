@@ -89,17 +89,31 @@ fn constants(r: &mut Reader, strings: &[String]) -> Result<Vec<String>> {
             }
             5 | 8 => {
                 let mut t = String::from("{");
+                let mut nil_keys = Vec::new();
                 for _ in 0..r.var()? {
                     let key = constant(&pool, r.var()?)?;
-                    if tag == 8 {
-                        let index = r.word()? as i32;
-                        if index >= 0 {
-                            write!(t, "[{key}]={},", constant(&pool, index as usize)?).unwrap()
-                        }
-                    }
+                    // Luau reserves all hash slots before clearing literal nils.
+                    // Dynamic fields are overwritten by subsequent instructions.
+                    let index = if tag == 8 { r.word()? as i32 } else { -1 };
+                    let value = if index < 0 {
+                        "0"
+                    } else {
+                        constant(&pool, index as usize)?
+                    };
+                    let initial = if value == "nil" {
+                        nil_keys.push(key);
+                        "0"
+                    } else {
+                        value
+                    };
+                    write!(t, "[{key}]={initial},").unwrap();
                 }
                 t.push('}');
-                t
+                if nil_keys.is_empty() {
+                    t
+                } else {
+                    format!("_clearTemplateKeys({t},{{{}}})", nil_keys.join(","))
+                }
             }
             6 => r.var()?.to_string(),
             _ => return Err(format!("unsupported constant tag {tag}")),
@@ -567,6 +581,18 @@ mod tests {
             assert!(translate(bytes, false).is_err())
         }
     }
+    #[test]
+    fn table_templates_reserve_dynamic_keys_before_clearing_nils() {
+        let strings = ["\"a\"".into(), "\"b\"".into()];
+        let mut bytes = vec![5, 3, 0, 3, 1, 0, 5, 2, 0, 1, 8, 2, 0];
+        bytes.extend((-1i32).to_le_bytes());
+        bytes.push(1);
+        bytes.extend(2i32.to_le_bytes());
+        let pool = constants(&mut Reader(&bytes), &strings).unwrap();
+        assert_eq!(pool[3], r#"{["a"]=0,["b"]=0,}"#);
+        assert_eq!(pool[4], r#"_clearTemplateKeys({["a"]=0,["b"]=0,},{"b"})"#);
+    }
+
     #[test]
     fn vector_widths_and_alignment() {
         for tag in [7, 11] {
