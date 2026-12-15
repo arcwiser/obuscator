@@ -232,6 +232,18 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> 
             while index < instructions.len() && instructions[index].op == 70 {
                 index += 1;
             }
+        } else if matches!(i.op, 2..=5 | 66)
+            && let Some(next) = instructions.get(index)
+            && ((next.op == 8 && next.a == i.a)
+                || (matches!(next.op, 27 | 30) && next.x == usize::from(i.a)))
+            && (if i.op == 3 {
+                // LOADB with zero skip already contributes one incoming edge.
+                i.c == 0 && targets.get(&next.pc) == Some(&1)
+            } else {
+                !targets.contains_key(&next.pc)
+            })
+        {
+            index += 1;
         } else if i.op == 7
             && let Some(next) = instructions.get(index)
             && next.op == 7
@@ -353,7 +365,9 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> 
             } = group[0];
             let comparison = group.len() == 3 && matches!(op, 27..=32 | 77..=80);
             let short_circuit = op == 6 && group.len() == 2;
-            let destination = if comparison || short_circuit {
+            let literal_pair =
+                group.len() == 2 && matches!(op, 2..=5 | 66) && matches!(group[1].op, 8 | 27 | 30);
+            let destination = if comparison || short_circuit || literal_pair {
                 group[1].branch
             } else {
                 branch
@@ -390,6 +404,23 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> 
                         consumer.c - 1,
                         lines[consumer.pc as usize - 1]
                     )
+                }
+                2..=5 | 66 if literal_pair => {
+                    let value = match op {
+                        2 => "nil".into(),
+                        3 => (b != 0).to_string(),
+                        4 => d.to_string(),
+                        5 => k(d as usize)?.to_owned(),
+                        66 => k(x)?.to_owned(),
+                        _ => unreachable!(),
+                    };
+                    let next = &group[1];
+                    match next.op {
+                        8 => format!("97,{a},{value},{}", k(next.x)?),
+                        27 => format!("98,{a},{value},{},{target}", next.a),
+                        30 => format!("99,{a},{value},{},{target}", next.a),
+                        _ => unreachable!(),
+                    }
                 }
                 5 if group.len() == 2 => {
                     let math = &group[1];
@@ -669,6 +700,22 @@ mod tests {
         assert_eq!(try_emit(&aux).unwrap_err(), "invalid branch target 3");
         let trailing = [[25, 0, 0, 0], [0, 0, 0, 0]];
         assert_eq!(try_emit(&trailing).unwrap_err(), "invalid branch target 2");
+    }
+
+    #[test]
+    fn literal_branches_preserve_shared_entries_and_skip_flags() {
+        let load = [3, 1, 1, 0];
+        let rhs = [1, 0, 0, 0];
+        let ret = [22, 1, 2, 0];
+        for (op, fused) in [(27, 98), (30, 99)] {
+            let jump = [op, 0, 1, 0];
+            let direct = emit(&[load, jump, rhs, ret]);
+            assert!(direct.contains(&format!("t[1]={{{fused},1,true,0,2}}")));
+            let shared = emit(&[[25, 0, 1, 0], load, jump, rhs, ret]);
+            assert!(shared.contains("t[2]={3,1,1,3}"));
+            let skip = emit(&[[3, 1, 1, 2], jump, rhs, ret]);
+            assert!(skip.contains("t[1]={3,1,1,3}"));
+        }
     }
 
     #[test]

@@ -64,6 +64,15 @@ while true do
         elseif op == 96 then
             registers[a] = envOf(1)[b]
             registers[c] = envOf(1)[ins[5]]
+        elseif op == 97 then
+            registers[a] = b
+            envOf(1)[c] = b
+        elseif op == 98 then
+            registers[a] = b
+            if registers[c] == b then pc = ins[5] end
+        elseif op == 99 then
+            registers[a] = b
+            if registers[c] ~= b then pc = ins[5] end
         else fail("invalid VM opcode") end
     elseif op == 2 then registers[a] = nil
     elseif op == 3 then registers[a] = b ~= 0; pc = c
