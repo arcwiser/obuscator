@@ -1,6 +1,7 @@
 use full_moon::tokenizer::TokenReference;
 use full_moon::visitors::Visitor;
 use std::{collections::HashSet, env, fs};
+mod syntax;
 mod whole_vm;
 
 #[derive(Default)]
@@ -162,7 +163,7 @@ fn decode(raw: &str) -> Result<Vec<u8>, String> {
 
 fn emit(source: &str, seed: u64) -> Result<String, String> {
     use full_moon::node::Node;
-    let ast = full_moon::parse(source).map_err(|e| format!("source parse failed: {e:?}"))?;
+    let ast = syntax::parse(source, "input")?;
     let mut collector = Strings {
         values: Vec::new(),
         type_depth: 0,
@@ -241,7 +242,6 @@ fn emit(source: &str, seed: u64) -> Result<String, String> {
     )
     .unwrap();
     output.push_str(&body[offset..]);
-    full_moon::parse(&output).map_err(|e| format!("generated parse failed: {e:?}"))?;
     Ok(output)
 }
 
@@ -274,10 +274,31 @@ fn bundled_compiler() -> Result<std::path::PathBuf, String> {
 
 fn run() -> Result<(), String> {
     let mut args = env::args().skip(1);
-    const HELP: &str = "usage: luau_obfuscator <input.luau> <output.luau> [--vm | --source] [-O0|-O1|-O2] [--debug-names] [--compiler PATH] [--seed U64]\nDefault: whole-program VM. --source rewrites string literals only.";
+    const HELP: &str = "usage: luau_obfuscator <input.luau> <output.luau> [--vm | --source] [-O0|-O1|-O2] [--debug-names] [--compiler PATH] [--seed U64]\n       luau_obfuscator --check <file.luau> [--compiler PATH]\nDefault: whole-program VM. All outputs are syntax checked before saving.";
     let input = args.next().ok_or(HELP)?;
     if matches!(input.as_str(), "-h" | "--help") {
         println!("{HELP}");
+        return Ok(());
+    }
+    if input == "--check" {
+        let output = args.next().ok_or("missing file to check")?;
+        let compiler = match args.next().as_deref() {
+            None => bundled_compiler().ok(),
+            Some("--compiler") => Some(std::path::PathBuf::from(
+                args.next().ok_or("missing compiler path")?,
+            )),
+            _ => return Err(HELP.into()),
+        };
+        if args.next().is_some() {
+            return Err(HELP.into());
+        }
+        syntax::check(output.as_ref(), compiler.as_deref())?;
+        let checks = if compiler.is_some() {
+            "Rust parser and Luau compiler"
+        } else {
+            "Rust parser only"
+        };
+        println!("{output}: syntax OK ({checks})");
         return Ok(());
     }
     let output = args.next().ok_or("missing output path")?;
@@ -317,20 +338,19 @@ fn run() -> Result<(), String> {
     {
         return Err("choose a separate output file".into());
     }
-    let transformed = if mode.as_deref() != Some("--source") {
-        let compiler = match compiler {
-            Some(path) => path,
-            None => bundled_compiler()?,
-        };
+    let source_mode = mode.as_deref() == Some("--source");
+    let compiler = compiler.or_else(|| bundled_compiler().ok());
+    let transformed = if !source_mode {
+        let compiler = compiler.as_deref().ok_or("Luau compiler missing: install luau-compile next to the executable or use --compiler PATH")?;
         let code = whole_vm::compile(
-            &compiler,
+            compiler,
             &input,
             optimization.as_deref().unwrap_or("-O0"),
             debug_names,
         )?;
         emit(&code, seed)?
     } else {
-        if optimization.is_some() || debug_names || compiler.is_some() {
+        if optimization.is_some() || debug_names {
             return Err("--source cannot use VM compiler options".into());
         }
         let source = fs::read_to_string(&input).map_err(|e| format!("{input}: {e}"))?;
@@ -342,7 +362,7 @@ fn run() -> Result<(), String> {
         }
         result
     };
-    fs::write(&output, transformed).map_err(|e| format!("{output}: {e}"))
+    syntax::publish(output.as_ref(), &transformed, compiler.as_deref())
 }
 fn main() {
     if let Err(error) = run() {

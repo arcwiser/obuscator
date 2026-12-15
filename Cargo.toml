@@ -5,3 +5,4 @@ edition = "2024"
 
 [dependencies]
 full_moon = { version = "3.1", features = ["luau"] }
+tempfile = { version = "3", default-features = false }

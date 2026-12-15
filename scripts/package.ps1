@@ -21,6 +21,16 @@ try {
         Set-Content -Encoding Ascii -LiteralPath 'no literals.luau'
     & $cli 'no literals.luau' output.luau
     if ($LASTEXITCODE -ne 0) { throw 'Default VM build failed' }
+    & $cli --check output.luau
+    if ($LASTEXITCODE -ne 0) { throw 'Packaged syntax checker rejected generated VM' }
+    $before = (Get-FileHash output.luau).Hash
+    'if true then print(1)' | Set-Content -Encoding Ascii -LiteralPath 'unfinished.luau'
+    & $cli --check unfinished.luau
+    if ($LASTEXITCODE -ne 1) { throw 'Missing end was not rejected' }
+    'break' | Set-Content -Encoding Ascii -LiteralPath 'invalid.luau'
+    & $cli invalid.luau output.luau --source
+    if ($LASTEXITCODE -ne 1) { throw 'Invalid loop control passed validation' }
+    if ((Get-FileHash output.luau).Hash -ne $before) { throw 'Failed validation changed the output' }
     if (Select-String -LiteralPath output.luau -Pattern 'calculateBonus' -Quiet) {
         throw 'Default mode retained original function'
     }

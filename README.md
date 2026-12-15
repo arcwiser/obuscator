@@ -8,6 +8,18 @@ Extract the Windows build into one folder. Keep both executables together. Run t
 
 The default mode translates the whole script into VM instructions. Generated scripts use ordinary Luau without loadstring. Earlier releases defaulted to rewriting string literals only. Use `--source` for that behavior.
 
+## Syntax checks
+
+Every run checks the generated Luau with a Rust parser before replacing the destination. VM mode also compiles the staged file with `luau-compile --null`. Source mode and standalone checks use that second check when the compiler is installed or supplied with `--compiler PATH`. The Rust parser alone cannot catch every compiler restriction, such as a `break` outside a loop.
+
+To check a saved file without running it or changing it, use
+
+```powershell
+.\luau_obfuscator.exe --check output.luau
+```
+
+A failed check exits with code 1 and leaves any existing output untouched. Use a Luau editor for generated files. Lua parsers may reject Luau syntax such as type annotations and conditional expressions.
+
 ## Building from source
 
 Use Rust 1.100 and Cargo.

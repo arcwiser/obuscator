@@ -586,8 +586,15 @@ fn translate(data: &[u8], debug_names: bool) -> Result<String> {
     // Run the entry prototype in the chunk's existing frame. An extra wrapper
     // changes getfenv levels and Luau's observable recursion limit.
     let root = format!("local proto, up = {main}, {{}}\n{body}");
+    // A chunk with no child prototypes never invokes the closure factory.
+    // Keep its declaration for the shared dispatcher, without a second VM.
+    let child_frame = if n == 1 {
+        "fail(\"invalid child prototype\")"
+    } else {
+        body
+    };
     Ok(template
-        .replace("-- FRAME_BODY", body)
+        .replace("-- FRAME_BODY", child_frame)
         .replace("-- NAMED_FRAMES", &named)
         .replace("-- ROOT_FRAME", &root)
         .replace("__PROGRAM__", &program))
