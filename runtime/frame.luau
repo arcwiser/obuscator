@@ -15,8 +15,7 @@ while true do
     if ins == nil then fail("VM program counter out of range") end
     local op, a, b, c = ins[1], ins[2], ins[3], ins[4]
     pc += 1
-    if op == 1 then -- NOP
-    elseif op == 2 then registers[a] = nil
+    if op == 2 then registers[a] = nil
     elseif op == 3 then registers[a] = b ~= 0; pc = c
     elseif op == 4 or op == 5 then registers[a] = b
     elseif op == 66 then registers[a] = b; return b

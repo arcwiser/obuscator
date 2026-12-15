@@ -217,6 +217,15 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> 
         pcs.insert(i.pc, groups.len() + 1);
         let start = index;
         index += 1;
+        // Native call hints precede a portable fallback. PREPVARARGS is
+        // handled at frame entry. Record the PC before skipping so branches
+        // into a run of hints land on the next emitted instruction.
+        if matches!(i.op, 0 | 60 | 65 | 68 | 73..=75 | 89)
+            || (i.op == 6 && i.a == i.b)
+            || (i.op == 23 && i.d == 0)
+        {
+            continue;
+        }
         if i.op == 19 || i.op == 64 {
             while index < instructions.len() && instructions[index].op == 70 {
                 index += 1;
@@ -307,6 +316,7 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> 
             let target = match branch {
                 Some(dest) => *pcs
                     .get(&dest)
+                    .filter(|&&slot| slot <= groups.len())
                     .ok_or_else(|| format!("invalid branch target {dest}"))?,
                 None => 0,
             };
@@ -365,8 +375,6 @@ fn proto(r: &mut Reader, strings: &[String], out: &mut String) -> Result<usize> 
                 21 | 87 if (1..=4).contains(&b) && (1..=2).contains(&c) => {
                     format!("57,{a},{},{},{line}", b - 1, c - 1)
                 }
-                // FASTCALL hints always have a portable call sequence following them.
-                0 | 60 | 65 | 68 | 73..=75 | 89 => "1".into(),
                 12 => {
                     let count = x >> 30;
                     if count == 0 {
@@ -558,13 +566,46 @@ mod tests {
         assert!(Reader(&[128, 128, 128, 128, 16]).var().is_err());
     }
 
-    fn emit(words: &[[u8; 4]]) -> String {
+    fn try_emit(words: &[[u8; 4]]) -> Result<String> {
         let mut bytes = vec![2, 0, 0, 0, 0, 0, words.len() as u8];
         bytes.extend_from_slice(words.as_flattened());
         bytes.extend([0; 5]); // constants, children, line, name, line info
         let mut out = String::new();
-        proto(&mut Reader(&bytes), &[], &mut out).unwrap();
-        out
+        proto(&mut Reader(&bytes), &[], &mut out)?;
+        Ok(out)
+    }
+
+    fn emit(words: &[[u8; 4]]) -> String {
+        try_emit(words).unwrap()
+    }
+
+    #[test]
+    fn branches_skip_hints_but_never_target_auxiliary_words() {
+        let code = emit(&[
+            [65, 0, 0, 0], // PREPVARARGS
+            [25, 0, 1, 0], // jump to FASTCALL2
+            [4, 1, 5, 0],
+            [74, 0, 0, 0],
+            [1, 0, 0, 0],  // AUX
+            [6, 0, 0, 0],  // self move
+            [23, 0, 0, 0], // jump to next
+            [0, 0, 0, 0],
+            [22, 1, 2, 0],
+        ]);
+        assert!(code.contains("t[1]={23,0,3}"));
+        assert!(code.contains("t[3]={20,1,1}"));
+        assert!(!code.contains("t[4]"));
+        let aux = [[23, 0, 1, 0], [74, 0, 0, 0], [1, 0, 0, 0], [22, 0, 1, 0]];
+        assert_eq!(try_emit(&aux).unwrap_err(), "invalid branch target 3");
+        let trailing = [[25, 0, 0, 0], [0, 0, 0, 0]];
+        assert_eq!(try_emit(&trailing).unwrap_err(), "invalid branch target 2");
+    }
+
+    #[test]
+    fn backward_branch_to_hint_keeps_loop_entry() {
+        let code = emit(&[[73, 0, 0, 0], [6, 0, 1, 0], [24, 0, 253, 255]]);
+        assert!(code.contains("t[1]={6,0,1}"));
+        assert!(code.contains("t[2]={21,1}"));
     }
 
     #[test]
