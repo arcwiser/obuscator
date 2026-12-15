@@ -10,6 +10,29 @@ The default mode translates the whole script into VM instructions. Generated scr
 
 Default VM output is a single line without comments. The optional `--source` mode keeps comments, directives and line breaks so that runtime errors retain their original line numbers.
 
+## Numeric bytecode and native Windows execution
+
+Use the Rust CLI to export a single comma-separated line of decimal Luau 0.750 bytecode bytes. This includes instruction words, constants and metadata. The exporter checks the input syntax and verifies that the numbers reproduce the compiler bytes exactly.
+
+```powershell
+target/windows/luau_obfuscator.exe tests/native_yes.luau target/program.inc --bytecode-numbers
+```
+
+For a Windows executable, run the following from the repository root in a Visual Studio 2022 developer shell with CMake and the C++ build tools. Install the Luau tools as described below first. Skip the clone if you already have a clean 0.750 checkout there.
+
+```powershell
+cargo build --release --locked
+./scripts/package.ps1
+git clone --depth 1 --branch 0.750 https://github.com/luau-lang/luau.git target/native-suite
+cmake -S native -B target/numeric -G "Visual Studio 17 2022" -A x64 "-DSCRIPT=$PWD/tests/native_yes.luau"
+cmake --build target/numeric --config Release --target luau_program
+./target/numeric/Release/luau_program.exe
+```
+
+CMake runs the exporter for the selected script and embeds `target/numeric/program.inc` at build time. The executable uses Luau's native JIT at startup and reports a failure if native compilation is unavailable. It provides the standard Luau libraries without Roblox services or a module loader. Use trusted inputs and matching compiler and runtime versions. Include both license files from `third-party/luau` when distributing a build.
+
+The numeric file is a C++ initializer fragment. It cannot be pasted into Roblox. Bytecode is inspectable, including strings. Keep secrets and privileged operations server-side.
+
 ## Syntax checks
 
 Every run checks the generated Luau with a Rust parser before replacing the destination. VM mode also compiles the staged file with `luau-compile --null`. Source mode and standalone checks use that second check when the compiler is installed or supplied with `--compiler PATH`. The Rust parser alone cannot catch every compiler restriction, such as a `break` outside a loop.

@@ -646,6 +646,10 @@ pub fn compile(
     optimization: &str,
     debug_names: bool,
 ) -> Result<String> {
+    translate(&bytecode(compiler, input, optimization)?, debug_names)
+}
+
+pub fn bytecode(compiler: &std::path::Path, input: &str, optimization: &str) -> Result<Vec<u8>> {
     let result = Command::new(compiler)
         .args(["--binary", optimization, "-g1"])
         .arg(std::path::absolute(input).map_err(|e| e.to_string())?)
@@ -654,7 +658,10 @@ pub fn compile(
     if !result.status.success() {
         return Err(String::from_utf8_lossy(&result.stderr).into_owned());
     }
-    translate(&result.stdout, debug_names)
+    if result.stdout.first() != Some(&14) {
+        return Err("expected Luau 0.750 bytecode v14".into());
+    }
+    Ok(result.stdout)
 }
 #[cfg(test)]
 mod tests {

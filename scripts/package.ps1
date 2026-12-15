@@ -17,6 +17,10 @@ $probe = Join-Path $root 'target/package probe'
 New-Item -Path $probe -ItemType Directory -Force | Out-Null
 Push-Location $probe
 try {
+    & $cli (Join-Path $root 'tests/native_yes.luau') 'native.inc' --bytecode-numbers
+    if ($LASTEXITCODE -or (Get-Content -Raw 'native.inc') -cnotmatch '\A14(?:,[0-9]{1,3})+\z') {
+        throw 'Expected one decimal bytecode stream'
+    }
     'local function calculateBonus(score) return score * 3 + 1 end print(calculateBonus(14))' |
         Set-Content -Encoding Ascii -LiteralPath 'no literals.luau'
     & $cli 'no literals.luau' output.luau

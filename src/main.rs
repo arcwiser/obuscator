@@ -353,7 +353,7 @@ fn compact(source: &str) -> Result<String, String> {
 
 fn run() -> Result<(), String> {
     let mut args = env::args().skip(1);
-    const HELP: &str = "usage: luau_obfuscator <input.luau> <output.luau> [--vm | --source] [-O0|-O1|-O2] [--debug-names] [--compiler PATH] [--seed U64]\n       luau_obfuscator --check <file.luau> [--compiler PATH]\nDefault: whole-program VM. All outputs are syntax checked before saving.";
+    const HELP: &str = "usage: luau_obfuscator <input.luau> <output.luau> [--vm | --source] [-O0|-O1|-O2] [--debug-names] [--compiler PATH] [--seed U64]\n       luau_obfuscator <input.luau> <program.inc> --bytecode-numbers [-O0|-O1|-O2] [--compiler PATH]\n       luau_obfuscator --check <file.luau> [--compiler PATH]\nDefault: whole-program VM. Luau outputs are syntax checked. Numeric exports are verified byte for byte.";
     let input = args.next().ok_or(HELP)?;
     if matches!(input.as_str(), "-h" | "--help") {
         println!("{HELP}");
@@ -383,6 +383,7 @@ fn run() -> Result<(), String> {
     let output = args.next().ok_or("missing output path")?;
     use std::hash::{BuildHasher, RandomState};
     let mut seed = RandomState::new().hash_one(&input);
+    let mut explicit_seed = false;
     let mut mode = None;
     let mut optimization = None;
     let mut debug_names = false;
@@ -390,6 +391,7 @@ fn run() -> Result<(), String> {
     while let Some(option) = args.next() {
         match option.as_str() {
             "--seed" => {
+                explicit_seed = true;
                 seed = args
                     .next()
                     .ok_or("missing seed")?
@@ -398,9 +400,9 @@ fn run() -> Result<(), String> {
             }
             "-O0" | "-O1" | "-O2" => optimization = Some(option),
             "--debug-names" => debug_names = true,
-            "--vm" | "--source" => {
+            "--vm" | "--source" | "--bytecode-numbers" => {
                 if mode.is_some() {
-                    return Err("choose only one mode, --vm or --source".into());
+                    return Err("choose only one output mode".into());
                 }
                 mode = Some(option);
             }
@@ -419,6 +421,19 @@ fn run() -> Result<(), String> {
     }
     let source_mode = mode.as_deref() == Some("--source");
     let compiler = compiler.or_else(|| bundled_compiler().ok());
+    if mode.as_deref() == Some("--bytecode-numbers") {
+        if debug_names || explicit_seed || !output.ends_with(".inc") {
+            return Err(
+                "--bytecode-numbers requires .inc output and does not use --seed or --debug-names"
+                    .into(),
+            );
+        }
+        let compiler = compiler.as_deref().ok_or("Luau compiler missing")?;
+        let source = fs::read_to_string(&input).map_err(|e| format!("{input}: {e}"))?;
+        syntax::parse(&source, &input)?;
+        let bytes = whole_vm::bytecode(compiler, &input, optimization.as_deref().unwrap_or("-O1"))?;
+        return syntax::publish_numbers(output.as_ref(), &bytes);
+    }
     let transformed = if !source_mode {
         let compiler = compiler.as_deref().ok_or("Luau compiler missing: install luau-compile next to the executable or use --compiler PATH")?;
         let code = whole_vm::compile(

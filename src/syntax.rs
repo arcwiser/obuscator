@@ -42,6 +42,42 @@ pub fn check(path: &Path, compiler: Option<&Path>) -> Result<(), String> {
 }
 
 pub fn publish(path: &Path, source: &str, compiler: Option<&Path>) -> Result<(), String> {
+    stage(path, source, |actual, staged| {
+        validate(
+            actual,
+            staged,
+            &format!("generated output {}", path.display()),
+            compiler,
+        )
+    })
+}
+
+pub fn publish_numbers(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::fmt::Write;
+    let mut numbers = String::with_capacity(bytes.len() * 4);
+    for (i, b) in bytes.iter().enumerate() {
+        if i != 0 {
+            numbers.push(',');
+        }
+        write!(numbers, "{b}").unwrap();
+    }
+    stage(path, &numbers, |actual, _| {
+        if !actual
+            .split(',')
+            .map(|s| s.parse::<u8>().ok())
+            .eq(bytes.iter().copied().map(Some))
+        {
+            return Err("numeric bytecode did not round-trip".into());
+        }
+        Ok(())
+    })
+}
+
+fn stage(
+    path: &Path,
+    source: &str,
+    check: impl FnOnce(&str, &Path) -> Result<(), String>,
+) -> Result<(), String> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -61,12 +97,7 @@ pub fn publish(path: &Path, source: &str, compiler: Option<&Path>) -> Result<(),
             path.display()
         ));
     }
-    validate(
-        &actual,
-        staged.path(),
-        &format!("generated output {}", path.display()),
-        compiler,
-    )?;
+    check(&actual, staged.path())?;
     staged.persist(path).map_err(|e| io_error(e.error))?;
     Ok(())
 }
@@ -74,6 +105,15 @@ pub fn publish(path: &Path, source: &str, compiler: Option<&Path>) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numeric_export_preserves_every_byte_and_rejects_empty_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("program.inc");
+        publish_numbers(&path, &[14, 0, 128, 255]).unwrap();
+        assert!(publish_numbers(&path, &[]).is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), "14,0,128,255");
+    }
 
     #[test]
     fn accepts_luau_conditionals_and_ignores_keywords_in_text() {
